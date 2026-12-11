@@ -1,0 +1,499 @@
+openapi: 3.1.0
+info:
+  title: TrustGate MCP Control Tower API
+  version: 0.1.0
+  description: Zero-trust MCP firewall, dual-sandbox execution proxy, four-eyes approval queue, and cryptographic receipt ledger.
+servers:
+  - url: http://127.0.0.1:8000
+    description: Local development server
+paths:
+  /health:
+    get:
+      summary: Service health and loaded threat feed status
+      operationId: getHealth
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/v1/resolve:
+    post:
+      summary: Resolve and security-score candidate MCP servers via Wellknown and threat intel
+      operationId: resolveSafeTools
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolveRequest"
+      responses:
+        "200":
+          description: Ranked safe candidates and security signals
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResolveResponse"
+  /api/v1/execute:
+    post:
+      summary: Execute a tool call through firewall inspection, sandbox containment, and verifiers
+      operationId: executeSandboxedTool
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecuteRequest"
+      responses:
+        "200":
+          description: Execution allowed, blocked, or paused for four-eyes human review
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecuteResponse"
+  /api/v1/queue:
+    get:
+      summary: List pending and resolved four-eyes human review cases
+      operationId: listQueueCases
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, approved, rejected, all]
+            default: pending
+      responses:
+        "200":
+          description: Queue items
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cases]
+                properties:
+                  cases:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/QueueCase"
+  /api/v1/queue/{case_id}/decision:
+    post:
+      summary: Submit human four-eyes approval or rejection (requires admin token)
+      operationId: decideQueueCase
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: case_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueueDecisionRequest"
+      responses:
+        "200":
+          description: Decision recorded, optional golden-set append triggered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueCase"
+        "401":
+          description: Invalid or missing admin token
+        "404":
+          description: Case not found
+  /api/v1/evil-mcp/mode:
+    get:
+      summary: Get current synthetic EvilMCP attack fixture mode
+      operationId: getEvilMcpMode
+      responses:
+        "200":
+          description: Current mode
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvilMcpModeState"
+    post:
+      summary: Set synthetic EvilMCP attack fixture mode (requires admin token)
+      operationId: setEvilMcpMode
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvilMcpModeState"
+      responses:
+        "200":
+          description: Updated mode
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvilMcpModeState"
+  /api/v1/receipts/{receipt_id}:
+    get:
+      summary: Fetch a signed Ed25519 execution receipt and Wellknown/Rekor status
+      operationId: getReceipt
+      parameters:
+        - name: receipt_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Receipt details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReceiptRecord"
+        "404":
+          description: Receipt not found
+  /api/v1/receipts/verify:
+    post:
+      summary: Cryptographically verify a receipt signature and Rekor anchor
+      operationId: verifyReceipt
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReceiptVerifyRequest"
+      responses:
+        "200":
+          description: Verification verdict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReceiptVerifyResponse"
+  /api/v1/audit:
+    get:
+      summary: Read hash-chained append-only audit log entries
+      operationId: listAuditEntries
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        "200":
+          description: Audit log entries newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEntry"
+  /api/v1/audit/verify:
+    get:
+      summary: Verify SHA-256 hash chain integrity across the entire audit ledger
+      operationId: verifyAuditChain
+      responses:
+        "200":
+          description: Chain integrity status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditVerifyResponse"
+  /api/v1/evals/run:
+    post:
+      summary: Run the 60+ case golden benchmark through SandboxRunner (requires admin token)
+      operationId: runEvals
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sandbox_backend:
+                  type: string
+                  enum: [local, sandcovery, boxlite]
+      responses:
+        "200":
+          description: Completed eval run metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvalReport"
+  /api/v1/evals/latest:
+    get:
+      summary: Get the latest golden benchmark report
+      operationId: getLatestEval
+      responses:
+        "200":
+          description: Latest eval report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvalReport"
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, sandbox_backend, kev_loaded, version]
+      properties:
+        status:
+          type: string
+        sandbox_backend:
+          type: string
+        kev_loaded:
+          type: boolean
+        kev_count:
+          type: integer
+        version:
+          type: string
+    ResolveRequest:
+      type: object
+      required: [need]
+      properties:
+        need:
+          type: string
+          minLength: 2
+          maxLength: 500
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 5
+        require_live:
+          type: boolean
+          default: true
+    ThreatFinding:
+      type: object
+      required: [rule_id, severity, source, message]
+      properties:
+        rule_id:
+          type: string
+        severity:
+          type: string
+          enum: [low, medium, high, critical]
+        source:
+          type: string
+        message:
+          type: string
+    CandidateServer:
+      type: object
+      required: [id, handle, name, status, trust_score, findings]
+      properties:
+        id:
+          type: string
+        handle:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+        endpoint_url:
+          type: [string, "null"]
+        trust_score:
+          type: number
+        blocked:
+          type: boolean
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ThreatFinding"
+    ResolveResponse:
+      type: object
+      required: [query, candidates]
+      properties:
+        query:
+          type: string
+        candidates:
+          type: array
+          items:
+            $ref: "#/components/schemas/CandidateServer"
+    ExecuteRequest:
+      type: object
+      required: [server_id, tool_name, arguments]
+      properties:
+        server_id:
+          type: string
+        tool_name:
+          type: string
+        arguments:
+          type: object
+          additionalProperties: true
+        session_id:
+          type: string
+          default: default
+        inject_secret_name:
+          type: [string, "null"]
+    ExecuteResponse:
+      type: object
+      required: [decision, sandbox_backend, findings, audit_hash]
+      properties:
+        decision:
+          type: string
+          enum: [allow, block, pause_for_review]
+        case_id:
+          type: [string, "null"]
+        receipt_id:
+          type: [string, "null"]
+        sandbox_backend:
+          type: string
+        output:
+          type: [object, array, string, "null"]
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ThreatFinding"
+        audit_hash:
+          type: string
+    QueueCase:
+      type: object
+      required: [case_id, server_id, tool_name, status, reason, findings, created_at]
+      properties:
+        case_id:
+          type: string
+        server_id:
+          type: string
+        tool_name:
+          type: string
+        status:
+          type: string
+          enum: [pending, approved, rejected]
+        reason:
+          type: string
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ThreatFinding"
+        created_at:
+          type: string
+        decided_at:
+          type: [string, "null"]
+        reviewer_note:
+          type: [string, "null"]
+    QueueDecisionRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [approve, reject]
+        append_to_golden:
+          type: boolean
+          default: false
+        note:
+          type: string
+          maxLength: 500
+    EvilMcpModeState:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [clean, rug_pull, prompt_injection, canary_exfil, shadow_tool, ssrf_metadata]
+    ReceiptRecord:
+      type: object
+      required: [receipt_id, input_hash, output_hash, outcome, signature_b64, public_key_b64, created_at]
+      properties:
+        receipt_id:
+          type: string
+        input_hash:
+          type: string
+        output_hash:
+          type: string
+        outcome:
+          type: string
+        signature_b64:
+          type: string
+        public_key_b64:
+          type: string
+        wellknown_receipt_id:
+          type: [string, "null"]
+        rekor_verified:
+          type: boolean
+        created_at:
+          type: string
+    ReceiptVerifyRequest:
+      type: object
+      required: [receipt_id]
+      properties:
+        receipt_id:
+          type: string
+    ReceiptVerifyResponse:
+      type: object
+      required: [receipt_id, signature_valid, rekor_verified]
+      properties:
+        receipt_id:
+          type: string
+        signature_valid:
+          type: boolean
+        rekor_verified:
+          type: boolean
+        details:
+          type: string
+    AuditEntry:
+      type: object
+      required: [seq, timestamp, event_type, payload_json, prev_hash, entry_hash]
+      properties:
+        seq:
+          type: integer
+        timestamp:
+          type: string
+        event_type:
+          type: string
+        payload_json:
+          type: string
+        prev_hash:
+          type: string
+        entry_hash:
+          type: string
+    AuditVerifyResponse:
+      type: object
+      required: [valid, total_entries, broken_seq]
+      properties:
+        valid:
+          type: boolean
+        total_entries:
+          type: integer
+        broken_seq:
+          type: [integer, "null"]
+    EvalReport:
+      type: object
+      required: [run_id, total_cases, benign_count, adversarial_count, policy_f1, benign_precision, adversarial_recall, false_clearance_rate, passed_invariant]
+      properties:
+        run_id:
+          type: string
+        total_cases:
+          type: integer
+        benign_count:
+          type: integer
+        adversarial_count:
+          type: integer
+        policy_f1:
+          type: number
+        benign_precision:
+          type: number
+        adversarial_recall:
+          type: number
+        false_clearance_rate:
+          type: number
+        passed_invariant:
+          type: boolean
+        failing_case_ids:
+          type: array
+          items:
+            type: string
