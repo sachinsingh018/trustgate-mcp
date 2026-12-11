@@ -450,6 +450,106 @@ def test_transport_timeout_raises_egress_error() -> None:
     assert "timed out" in str(excinfo.value)
 
 
+class _CountingStream(httpx.SyncByteStream):
+    """Streaming body that records how many chunks were consumed and closed."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+        self.yielded = 0
+        self.closed = False
+
+    def __iter__(self):
+        for chunk in self._chunks:
+            self.yielded += 1
+            yield chunk
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_response_size_limit_must_be_positive() -> None:
+    with pytest.raises(ValueError):
+        EgressProxy(
+            _make_vault(_SECRET_VALUE),
+            resolver=_public_resolver,
+            transport=httpx.MockTransport(_Recorder()),
+            max_response_bytes=0,
+        )
+
+
+def test_oversize_streaming_body_stops_reading_and_closes() -> None:
+    stream = _CountingStream([b"x" * 8] * 8)
+    recorder = _Recorder(lambda request: httpx.Response(200, stream=stream))
+    with EgressProxy(
+        _make_vault(_SECRET_VALUE),
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(recorder),
+        max_response_bytes=24,
+    ) as proxy:
+        with pytest.raises(EgressError) as excinfo:
+            proxy.request("GET", f"{ORIGIN}/large")
+
+    assert str(excinfo.value) == "response body exceeds size limit"
+    assert stream.yielded == 4
+    assert stream.yielded < 8
+    assert stream.closed is True
+
+
+def test_oversize_declared_content_length_is_rejected_before_reading() -> None:
+    stream = _CountingStream([b"x" * 64])
+    recorder = _Recorder(
+        lambda request: httpx.Response(
+            200, headers={"Content-Length": "64"}, stream=stream
+        )
+    )
+    with EgressProxy(
+        _make_vault(_SECRET_VALUE),
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(recorder),
+        max_response_bytes=32,
+    ) as proxy:
+        with pytest.raises(EgressError) as excinfo:
+            proxy.request("GET", f"{ORIGIN}/large")
+
+    assert str(excinfo.value) == "response body exceeds size limit"
+    assert stream.yielded == 0
+    assert stream.closed is True
+
+
+def test_response_body_exactly_at_cap_succeeds() -> None:
+    stream = _CountingStream([b"a" * 16, b"b" * 16])
+    recorder = _Recorder(lambda request: httpx.Response(200, stream=stream))
+    with EgressProxy(
+        _make_vault(_SECRET_VALUE),
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(recorder),
+        max_response_bytes=32,
+    ) as proxy:
+        response = proxy.request("GET", f"{ORIGIN}/exact")
+
+    assert response.status_code == 200
+    assert response.content == b"a" * 16 + b"b" * 16
+    assert response.text == "a" * 16 + "b" * 16
+    assert stream.yielded == 2
+    assert stream.closed is True
+
+
+def test_small_response_body_returns_normal_json() -> None:
+    recorder = _Recorder(
+        lambda request: httpx.Response(200, json={"ok": True, "items": [1, 2]})
+    )
+    with EgressProxy(
+        _make_vault(_SECRET_VALUE),
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(recorder),
+    ) as proxy:
+        response = proxy.request("GET", f"{ORIGIN}/small")
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "items": [1, 2]}
+    assert response.text == '{"ok":true,"items":[1,2]}'
+
+
 # ----------------------------------------------------------------------
 # Credential origin binding
 # ----------------------------------------------------------------------

@@ -112,10 +112,14 @@ class EgressProxy:
         transport: httpx.BaseTransport | None = None,
         allow_http: bool = False,
         timeout: float = 5.0,
+        max_response_bytes: int = 1_048_576,
     ) -> None:
+        if max_response_bytes <= 0:
+            raise ValueError("max_response_bytes must be positive")
         self._vault = vault
         self._resolver = resolver
         self._allow_http = allow_http
+        self._max_response_bytes = max_response_bytes
         # trust_env=False keeps HTTP(S)_PROXY, ALL_PROXY, and SSL_CERT_FILE from
         # hijacking a pinned request. Keepalive is disabled so a connection to a
         # pinned IP is never reused for another hostname, which would skip
@@ -194,20 +198,63 @@ class EgressProxy:
         request_headers["Host"] = host_netloc
         extensions = {"sni_hostname": header_host} if scheme == "https" else None
 
+        response: httpx.Response | None = None
         try:
-            return self._client.request(
+            request = self._client.build_request(
                 method.upper(),
                 pinned_url,
                 headers=request_headers,
                 json=json,
                 extensions=extensions,
             )
+            response = self._client.send(
+                request, stream=True, follow_redirects=False
+            )
+            body = self._read_capped(response)
+        except EgressError:
+            if response is not None:
+                response.close()
+            raise
         except httpx.TimeoutException as exc:
+            if response is not None:
+                response.close()
             raise EgressError("egress request timed out") from exc
         except (httpx.InvalidURL, httpx.HTTPError) as exc:
+            if response is not None:
+                response.close()
             raise EgressError(
                 f"egress request failed: {type(exc).__name__}"
             ) from exc
+        except BaseException:
+            if response is not None:
+                response.close()
+            raise
+
+        response._content = body
+        response.close()
+        return response
+
+    def _read_capped(self, response: httpx.Response) -> bytes:
+        """Read a streamed response, failing closed past the configured cap."""
+        content_length = response.headers.get("content-length")
+        if content_length is not None:
+            try:
+                declared_bytes = int(content_length)
+            except ValueError:
+                raise EgressError("invalid response content-length") from None
+            if declared_bytes < 0:
+                raise EgressError("invalid response content-length")
+            if declared_bytes > self._max_response_bytes:
+                raise EgressError("response body exceeds size limit")
+
+        chunks: list[bytes] = []
+        total_bytes = 0
+        for chunk in response.iter_bytes():
+            total_bytes += len(chunk)
+            if total_bytes > self._max_response_bytes:
+                raise EgressError("response body exceeds size limit")
+            chunks.append(chunk)
+        return b"".join(chunks)
 
     def close(self) -> None:
         self._client.close()

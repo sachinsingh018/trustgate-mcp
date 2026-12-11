@@ -177,6 +177,24 @@ class SecretVault:
         else:
             self._host_only.pop(name, None)
 
+    def register_host_only_value(self, name: str, value: str) -> None:
+        """Track a literal host-only secret so it is redacted and output scanned.
+
+        Values that do not come from the environment, such as an explicitly
+        supplied admin token or an ephemeral receipt signing key, must still be
+        registered. Blank values remove any previous registration.
+        """
+
+        if not name:
+            raise ValueError("secret name is required")
+        if not isinstance(value, str):
+            raise TypeError("secret value must be a string")
+        cleaned = value.strip()
+        if cleaned:
+            self._host_only[name] = cleaned
+        else:
+            self._host_only.pop(name, None)
+
     @classmethod
     def from_env(cls) -> "SecretVault":
         """Register the built-in secrets whose environment variables are set."""

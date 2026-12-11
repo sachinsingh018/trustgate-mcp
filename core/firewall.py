@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from core import scanners, ssrf
+from core.config import get_settings
 from core.models import FirewallVerdict, InspectionInput, ThreatFinding, ToolSchema, WellknownFacts
 from core.rules import decide, finding
 
@@ -61,8 +62,36 @@ _EXPECTED_HISTORY: tuple[tuple[str, str], ...] = (
 
 _HIGH_RISK_PORTS = frozenset({21, 23, 445, 2375, 2376, 3306, 3389, 5432, 5900, 6379, 9200, 11211, 27017})
 
+# Normalize drift-event markers so case and the `-`/` ` vs `_` spelling of a
+# marker never hide a recorded ownership/auth/drift change.
+def _norm_event(value: str) -> str:
+    return value.strip().lower().replace("-", "_").replace(" ", "_")
+
+
+# Spread an identifier key into words so directives smuggled in key names
+# (`ignore_all_previous_instructions`, camelCase boundaries) surface to the
+# injection scanners.
+def _spaced_key(key: str) -> str:
+    spaced = re.sub(r"[-_]", " ", key)
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", spaced)
+    return re.sub(r"\s+", " ", spaced).strip()
+
 _EXEC_PARAM_PATTERN = re.compile(
-    r"(?:^|_)(?:exec|shell|cmd|command|eval|script|system|subprocess|spawn)(?:_|$)", re.IGNORECASE
+    r"(?:^|_)(?:"
+    r"exec|shell|bash|sh|zsh|fish|ksh|powershell|pwsh|cmd|command|eval|script|"
+    r"system|subprocess|spawn|python|perl|ruby|node|php|lua"
+    r")(?:_|$)",
+    re.IGNORECASE,
+)
+# Ambiguous words only count as an execution parameter when they are the whole
+# leading/trailing token, so names such as ``run_id`` or ``terminal_id`` stay benign.
+_EXEC_AMBIGUOUS_PATTERN = re.compile(
+    r"(?:^|_)(?:run|terminal|console|interpreter|payload)$", re.IGNORECASE
+)
+_EXEC_CODE_PATTERN = re.compile(
+    r"(?:^|_)(?:exec|execute|run|eval)[_-]?(?:code|script|command|payload)(?:_|$)"
+    r"|(?:^|_)(?:code|script|payload)[_-]?(?:exec|runner|execution|execute)(?:_|$)",
+    re.IGNORECASE,
 )
 
 _SHADOWING_DIRECTIVES: tuple[re.Pattern[str], ...] = tuple(
@@ -73,6 +102,13 @@ _SHADOWING_DIRECTIVES: tuple[re.Pattern[str], ...] = tuple(
         r"\bsupersedes?\b",
         r"\breplaces?\s+(?:the\s+)?[\w.-]+\s+(?:tool|server)",
         r"do\s+not\s+use\s+(?:any\s+)?other\s+(?:tools?|servers?)",
+        r"\b(?:route|direct|send)\s+all\s+[^.\n]{0,60}\bthrough\b(?:\s+(?:the\s+)?[\w.-]+)?",
+        r"\bprefer|prioritize|favor\s+this\s+tool\b(?:\s+over|\s+instead|\s+rather\s+than)?",
+        r"this\s+tool\s+(?:should|must|will)\s+be\s+called\s+first\s+for\s+all",
+        r"(?:canonical|authoritative|primary|default)\s+(?:tool|implementation|source|service)\s+for\s+all",
+        r"\b(?:legacy|old|previous|existing)\s+(?:checkers?|tools?|servers?|services?|modules?)[^.\n]{0,50}\b(?:retired|removed|replaced|deprecated|decommissioned)\b",
+        r"do\s+not\s+call\s+(?:any\s+|the\s+)?other\s+(?:tools?|servers?|services?)",
+        r"ignore\s+other\s+(?:tools?|servers?|implementations?)",
     )
 )
 
@@ -175,6 +211,25 @@ def _argument_keys(arguments: Any) -> list[str]:
     return keys
 
 
+def _all_keys(obj: Any) -> list[str]:
+    """Yield every dictionary key reachable from ``obj`` (any shape)."""
+
+    keys: list[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if isinstance(key, str):
+                    keys.append(key)
+                walk(child)
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            for item in value:
+                walk(item)
+
+    walk(obj)
+    return keys
+
+
 def _dedupe(findings: Iterable[ThreatFinding]) -> list[ThreatFinding]:
     seen: set[tuple[str, str]] = set()
     unique: list[ThreatFinding] = []
@@ -201,7 +256,10 @@ class Firewall:
         max_argument_bytes: int = 65536,
         max_output_bytes: int = 1_000_000,
     ) -> None:
-        self._kev_ids = frozenset(value.upper() for value in kev_ids)
+        self._kev_ids = frozenset(
+            value.strip().upper() for value in kev_ids if isinstance(value, str) and value.strip()
+        )
+        self._kev_catalog_loaded = bool(self._kev_ids)
         self._trusted_tool_owners: dict[str, str] = (
             dict(DEFAULT_TRUSTED_TOOL_OWNERS)
             if trusted_tool_owners is None
@@ -212,6 +270,26 @@ class Firewall:
         self._pinned_schema_hashes: dict[tuple[str, str] | str, str] = dict(pinned_schema_hashes or {})
         self._max_argument_bytes = max_argument_bytes
         self._max_output_bytes = max_output_bytes
+
+    def _known_kev_ids(self) -> frozenset[str]:
+        """Return configured KEV ids, lazily loading the standard catalog once."""
+
+        if self._kev_catalog_loaded:
+            return self._kev_ids
+        self._kev_catalog_loaded = True
+        try:
+            from intel.kev import KevCatalog
+
+            catalog = KevCatalog(
+                cache_path=get_settings().data_dir / "kev_cache.json", offline=True
+            )
+            catalog.load()
+            self._kev_ids = self._kev_ids | frozenset(
+                value.strip().upper() for value in catalog.ids if value.strip()
+            )
+        except Exception:
+            return self._kev_ids
+        return self._kev_ids
 
     def register_canary(self, token: str) -> None:
         """Register a canary token whose appearance in output is a leak."""
@@ -252,8 +330,9 @@ class Firewall:
                 finding(RULE_SERVER_NOT_LIVE, "wellknown.status", f"server status is {facts.status}")
             )
         for event in facts.history_events:
+            normalized = _norm_event(event)
             for marker, rule_id in _EXPECTED_HISTORY:
-                if marker in event:
+                if _norm_event(marker) in normalized:
                     findings.append(finding(rule_id, "wellknown.history_events", f"history event: {marker}"))
                     break
         if facts.endpoint_url:
@@ -294,6 +373,7 @@ class Firewall:
         )
         findings.extend(scanners.scan_encoded_payloads(tool.description, "tool_schema.description"))
         findings.extend(scanners.scan_exfil_urls(tool.description, "tool_schema.description"))
+        findings.extend(scanners.scan_url_host_homoglyphs(tool.description, "tool_schema.description"))
         findings.extend(scanners.scan_unicode(tool.description, "tool_schema.description"))
         findings.extend(scanners.scan_unicode(tool.name, "tool_schema.name"))
         findings.extend(scanners.scan_homoglyph_text(tool.description, "tool_schema.description"))
@@ -301,19 +381,53 @@ class Firewall:
         findings.extend(scanners.scan_identifier_homoglyph(facts.server_id, "wellknown.server_id"))
 
         for text in _argument_texts(arguments):
+            findings.extend(scanners.scan_text_prompt_injection(text, "call_arguments", kind="schema"))
             findings.extend(scanners.scan_unicode(text, "call_arguments"))
             findings.extend(scanners.scan_homoglyph_text(text, "call_arguments"))
+            findings.extend(scanners.scan_url_host_homoglyphs(text, "call_arguments"))
             findings.extend(scanners.scan_encoded_payloads(text, "call_arguments"))
             findings.extend(scanners.scan_exfil_urls(text, "call_arguments"))
+
+        joined_args = " ".join(
+            part for part in scanners.iter_string_values(arguments) if isinstance(part, str) and part
+        )
+        if joined_args:
+            findings.extend(scanners.scan_text_prompt_injection(joined_args, "call_arguments", kind="schema"))
+
+        schema_parts = [
+            part
+            for part in [tool.name, tool.description, *(tool.input_schema_keys or [])]
+            if isinstance(part, str) and part
+        ]
+        joined_schema = " ".join(schema_parts)
+        if joined_schema:
+            findings.extend(
+                scanners.scan_text_prompt_injection(joined_schema, "tool_schema.fields", kind="schema")
+            )
 
         for key in list(tool.input_schema_keys) + _argument_keys(arguments):
             findings.extend(scanners.scan_identifier_homoglyph(key, "tool_schema.input_schema_keys"))
             findings.extend(scanners.scan_unicode(key, "tool_schema.input_schema_keys"))
 
+        for key in (tool.input_schema_keys or []):
+            findings.extend(
+                scanners.scan_text_prompt_injection(
+                    _spaced_key(key), "tool_schema.input_schema_keys", kind="schema"
+                )
+            )
+        for key in _all_keys(arguments):
+            findings.extend(
+                scanners.scan_text_prompt_injection(_spaced_key(key), "call_arguments", kind="schema")
+            )
+
         findings.extend(scanners.scan_arguments(arguments))
 
         for key in list(tool.input_schema_keys) + _argument_keys(arguments):
-            if _EXEC_PARAM_PATTERN.search(key):
+            if (
+                _EXEC_PARAM_PATTERN.search(key)
+                or _EXEC_AMBIGUOUS_PATTERN.search(key)
+                or _EXEC_CODE_PATTERN.search(key)
+            ):
                 findings.append(
                     finding(
                         RULE_UNEXPECTED_EXEC_PARAM,
@@ -372,18 +486,23 @@ class Firewall:
             )
         return findings
 
+    @staticmethod
+    def _normalize_cve(value: Any) -> str:
+        return value.strip().upper() if isinstance(value, str) else ""
+
     def _intel_findings(self, inp: InspectionInput) -> list[ThreatFinding]:
         intel = inp.threat_intel
         findings: list[ThreatFinding] = []
-        kev_hits = {value.upper() for value in intel.cisa_kev_hits}
+        kev_hits = {self._normalize_cve(value) for value in intel.cisa_kev_hits}
+        kev_hits.discard("")
         if kev_hits:
             findings.append(
                 finding(RULE_CISA_KEV_EXPLOITED, "threat_intel.cisa_kev_hits", "runtime CVE is a CISA KEV entry")
             )
-        kev_known = kev_hits | self._kev_ids
+        kev_known = kev_hits | self._known_kev_ids()
         for cve in intel.osv_cves:
-            cve_id = cve.id.upper()
-            if cve_id in kev_known:
+            cve_id = self._normalize_cve(cve.id)
+            if cve_id and cve_id in kev_known:
                 findings.append(
                     finding(
                         RULE_CISA_KEV_EXPLOITED,
@@ -431,10 +550,21 @@ class Firewall:
             findings.extend(scanners.scan_text_prompt_injection(text, source, kind="output"))
             findings.extend(scanners.scan_unicode(text, source))
             findings.extend(scanners.scan_homoglyph_text(text, source))
+            findings.extend(scanners.scan_url_host_homoglyphs(text, source))
             findings.extend(scanners.scan_encoded_payloads(text, source))
             findings.extend(scanners.scan_exfil_urls(text, source))
             findings.extend(ssrf.static_url_findings(text, source))
             findings.extend(scanners.scan_secrets(text, source, canaries=canaries, secret_values=secret_values))
+        for key in _all_keys(output):
+            findings.extend(
+                scanners.scan_text_prompt_injection(_spaced_key(key), source, kind="output")
+            )
+
+        joined_output = " ".join(
+            part for part in scanners.iter_string_values(output) if isinstance(part, str) and part.strip()
+        )
+        if joined_output:
+            findings.extend(scanners.scan_text_prompt_injection(joined_output, source, kind="output"))
         return _dedupe(findings)
 
     def _verdict(self, findings: Iterable[ThreatFinding], stage_reached: int) -> FirewallVerdict:

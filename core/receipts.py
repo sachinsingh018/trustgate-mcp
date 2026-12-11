@@ -104,9 +104,21 @@ class ReceiptSigner:
         self._private_key = (
             Ed25519PrivateKey.generate() if private_key_b64 is None else _load_private_key(private_key_b64)
         )
+        self._private_key_b64: str = base64.b64encode(
+            self._private_key.private_bytes_raw()
+        ).decode("ascii")
         self.public_key_b64: str = base64.b64encode(
             self._private_key.public_key().public_bytes_raw()
         ).decode("ascii")
+
+    def private_key_b64(self) -> str:
+        """Return the raw 32-byte Ed25519 seed as base64 for host-side redaction.
+
+        This is key material. Callers must register it as a host-only secret and
+        must never expose it to a sandbox, log, or API response.
+        """
+
+        return self._private_key_b64
 
     def sign(self, input_obj: Any, output_obj: Any, outcome: str) -> ReceiptRecord:
         record = ReceiptRecord(

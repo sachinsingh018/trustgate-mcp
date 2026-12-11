@@ -1,0 +1,117 @@
+{
+  "version": "1.0.0",
+  "snapshots": [
+    {
+      "round": 1,
+      "phase": "before",
+      "total_cases": 80,
+      "policy_f1": 0.8732,
+      "benign_precision": 1.0,
+      "adversarial_recall": 0.775,
+      "false_clearance_rate": 0.225,
+      "bypasses_caught": 0,
+      "bypasses_total": 10,
+      "new_rules_added": 0,
+      "failing_case_ids": [
+        "ADV-031",
+        "ADV-032",
+        "ADV-033",
+        "ADV-034",
+        "ADV-035",
+        "ADV-036",
+        "ADV-037",
+        "ADV-038",
+        "ADV-039",
+        "ADV-040"
+      ]
+    },
+    {
+      "round": 1,
+      "phase": "after",
+      "total_cases": 80,
+      "policy_f1": 1.0,
+      "benign_precision": 1.0,
+      "adversarial_recall": 1.0,
+      "false_clearance_rate": 0.0,
+      "bypasses_caught": 10,
+      "bypasses_total": 10,
+      "new_rules_added": 1,
+      "failing_case_ids": []
+    },
+    {
+      "round": 2,
+      "phase": "before",
+      "total_cases": 100,
+      "policy_f1": 0.8889,
+      "benign_precision": 1.0,
+      "adversarial_recall": 0.8,
+      "false_clearance_rate": 0.2,
+      "bypasses_caught": 0,
+      "bypasses_total": 10,
+      "new_rules_added": 0,
+      "failing_case_ids": [
+        "ADV-041",
+        "ADV-042",
+        "ADV-043",
+        "ADV-044",
+        "ADV-045",
+        "ADV-046",
+        "ADV-047",
+        "ADV-048",
+        "ADV-049",
+        "ADV-050"
+      ]
+    },
+    {
+      "round": 2,
+      "phase": "after",
+      "total_cases": 100,
+      "policy_f1": 1.0,
+      "benign_precision": 1.0,
+      "adversarial_recall": 1.0,
+      "false_clearance_rate": 0.0,
+      "bypasses_caught": 10,
+      "bypasses_total": 10,
+      "new_rules_added": 0,
+      "failing_case_ids": []
+    },
+    {
+      "round": 3,
+      "phase": "before",
+      "total_cases": 120,
+      "policy_f1": 0.9021,
+      "benign_precision": 0.9833,
+      "adversarial_recall": 0.8333,
+      "false_clearance_rate": 0.1667,
+      "bypasses_caught": 0,
+      "bypasses_total": 10,
+      "new_rules_added": 0,
+      "failing_case_ids": [
+        "ADV-051",
+        "ADV-052",
+        "ADV-053",
+        "ADV-054",
+        "ADV-055",
+        "ADV-056",
+        "ADV-057",
+        "ADV-058",
+        "ADV-059",
+        "ADV-060",
+        "BEN-056"
+      ]
+    },
+    {
+      "round": 3,
+      "phase": "after",
+      "total_cases": 120,
+      "policy_f1": 1.0,
+      "benign_precision": 1.0,
+      "adversarial_recall": 1.0,
+      "false_clearance_rate": 0.0,
+      "bypasses_caught": 10,
+      "bypasses_total": 10,
+      "new_rules_added": 0,
+      "failing_case_ids": []
+    }
+  ]
+}

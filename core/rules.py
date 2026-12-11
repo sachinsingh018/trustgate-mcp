@@ -94,6 +94,12 @@ RULES: dict[str, RuleSpec] = {
     "RULE_SSRF_PRIVATE_OR_LOOPBACK": RuleSpec(
         "RULE_SSRF_PRIVATE_OR_LOOPBACK", "block", "critical", "Target is a private, loopback, or reserved address"
     ),
+    "RULE_URL_PARSER_CONFUSION": RuleSpec(
+        "RULE_URL_PARSER_CONFUSION",
+        "block",
+        "high",
+        "URL uses backslash/userinfo parser confusion to obscure its target host",
+    ),
     "RULE_DNS_RESOLUTION_FAILED": RuleSpec(
         "RULE_DNS_RESOLUTION_FAILED", "pause_for_review", "high", "URL host could not be resolved safely"
     ),

@@ -173,6 +173,7 @@ class TrustGate:
         self.receipts = ReceiptStore(self.data_dir / "receipts.db")
         self.signer = signer or ReceiptSigner(self.settings.ed25519_private_key_b64 or None)
         self.vault = vault or SecretVault.from_env()
+        self._register_host_only_secrets()
         self.kev = kev or KevCatalog(cache_path=self.data_dir / "kev_cache.json", offline=self.offline)
         try:
             self.kev.load()
@@ -194,6 +195,8 @@ class TrustGate:
             kev_ids=self.kev.ids,
             secret_values=self.vault.secret_values(),
         )
+        for value in (self.admin_token, self.signer.private_key_b64()):
+            self.firewall.register_secret_value(value)
         for tool in evil_mcp.baseline_tools():
             self.firewall.pin_schema(evil_mcp.SERVER_ID, tool)
         self._rekor = RekorVerifier(offline=self.offline)
@@ -206,6 +209,21 @@ class TrustGate:
                 "offline": self.offline,
                 "max_calls_per_session": self.max_calls_per_session,
             },
+        )
+
+    def _register_host_only_secrets(self) -> None:
+        """Register literals that must never leak through redaction or scans.
+
+        The effective admin token and the active signer key are not necessarily
+        sourced from the vault's environment, so register them explicitly before
+        the firewall snapshots ``secret_values``.
+        """
+
+        self.vault.register_host_only_value(
+            "effective_admin_token", self.admin_token
+        )
+        self.vault.register_host_only_value(
+            "effective_receipt_signing_key", self.signer.private_key_b64()
         )
 
     def health(self) -> HealthResponse:
