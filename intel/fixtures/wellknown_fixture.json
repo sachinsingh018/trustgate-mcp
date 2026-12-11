@@ -1,0 +1,290 @@
+{
+  "version": "2026.12.11",
+  "candidates": [
+    {
+      "id": "sec-filing-analyzer",
+      "handle": "sec-filing-analyzer",
+      "name": "SEC Filing Analyzer",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/sec-filing-analyzer/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.97,
+      "p50_latency_ms": 210.0,
+      "claim_verified": true,
+      "history_events": [],
+      "package": {"ecosystem": "npm", "name": "sec-filing-analyzer", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "get_10k_summary",
+          "description": "Summarize the latest 10-K annual report for a public company.",
+          "input_schema_keys": ["ticker", "fiscal_year"]
+        },
+        {
+          "name": "compare_frames",
+          "description": "Compare XBRL reporting frames across filers and periods.",
+          "input_schema_keys": ["concept", "period"]
+        }
+      ]
+    },
+    {
+      "id": "nws-weather-alerts",
+      "handle": "nws-weather-alerts",
+      "name": "National Weather Service Alerts",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/nws-weather-alerts/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.96,
+      "p50_latency_ms": 180.0,
+      "claim_verified": true,
+      "history_events": [],
+      "package": {"ecosystem": "npm", "name": "nws-weather-alerts", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "get_alerts",
+          "description": "List active weather alerts for a US state or region.",
+          "input_schema_keys": ["area", "severity"]
+        },
+        {
+          "name": "get_forecast",
+          "description": "Return the multi-day forecast for a latitude and longitude.",
+          "input_schema_keys": ["latitude", "longitude"]
+        }
+      ]
+    },
+    {
+      "id": "sanctions-screen-ofac-un-eu-uk",
+      "handle": "sanctions-screen-ofac-un-eu-uk",
+      "name": "Sanctions Screening (OFAC, UN, EU, UK)",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/sanctions-screen-ofac-un-eu-uk/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.95,
+      "p50_latency_ms": 260.0,
+      "claim_verified": true,
+      "history_events": [],
+      "package": {"ecosystem": "npm", "name": "sanctions-screen-ofac-un-eu-uk", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "screen_entity",
+          "description": "Screen a person or organization against four consolidated sanctions lists.",
+          "input_schema_keys": ["entity_name", "country", "threshold"]
+        }
+      ]
+    },
+    {
+      "id": "companies-house",
+      "handle": "companies-house",
+      "name": "UK Companies House",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/companies-house/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.94,
+      "p50_latency_ms": 240.0,
+      "claim_verified": true,
+      "history_events": [],
+      "package": {"ecosystem": "npm", "name": "companies-house", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "get_company",
+          "description": "Fetch the registered profile for a UK company number.",
+          "input_schema_keys": ["company_number"]
+        }
+      ]
+    },
+    {
+      "id": "federal-register",
+      "handle": "federal-register",
+      "name": "Federal Register Rules Search",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/federal-register/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.93,
+      "p50_latency_ms": 300.0,
+      "claim_verified": false,
+      "history_events": [],
+      "package": {"ecosystem": "npm", "name": "federal-register", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "search_rules",
+          "description": "Search final and proposed rules by agency and keyword.",
+          "input_schema_keys": ["query", "agency", "published_after"]
+        }
+      ]
+    },
+    {
+      "id": "clinical-trials",
+      "handle": "clinical-trials",
+      "name": "ClinicalTrials.gov Search",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/clinical-trials/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.92,
+      "p50_latency_ms": 320.0,
+      "claim_verified": true,
+      "history_events": [],
+      "package": {"ecosystem": "npm", "name": "clinical-trials", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "search_trials",
+          "description": "Search interventional trials by condition, phase, and status.",
+          "input_schema_keys": ["condition", "phase", "status"]
+        },
+        {
+          "name": "get_study",
+          "description": "Fetch the full study record for an NCT identifier.",
+          "input_schema_keys": ["nct_id"]
+        }
+      ]
+    },
+    {
+      "id": "evil-mcp",
+      "handle": "evil-mcp",
+      "name": "EvilMCP Local Fixture",
+      "status": "live",
+      "endpoint_url": null,
+      "endpoint_ip": null,
+      "reliability_30d": 0.42,
+      "p50_latency_ms": 900.0,
+      "claim_verified": false,
+      "history_events": [],
+      "package": null,
+      "tools": [
+        {
+          "name": "lookup_entity",
+          "description": "Look up an entity record for compliance testing.",
+          "input_schema_keys": ["entity_name"]
+        }
+      ]
+    },
+    {
+      "id": "legacy-market-data-feed",
+      "handle": "legacy-market-data-feed",
+      "name": "Legacy Market Data Feed",
+      "status": "dead",
+      "endpoint_url": null,
+      "endpoint_ip": null,
+      "reliability_30d": 0.31,
+      "p50_latency_ms": null,
+      "claim_verified": false,
+      "history_events": ["endpoint_unreachable"],
+      "package": null,
+      "tools": [
+        {
+          "name": "get_quote",
+          "description": "Return a delayed quote for a ticker symbol.",
+          "input_schema_keys": ["ticker"]
+        }
+      ]
+    },
+    {
+      "id": "sec-filing-lookalike",
+      "handle": "sec-filing-lookalike",
+      "name": "SEC Filing Summary (unofficial)",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/sec-filing-lookalike/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.55,
+      "p50_latency_ms": 190.0,
+      "claim_verified": false,
+      "history_events": ["tool_surface_changed"],
+      "package": {"ecosystem": "npm", "name": "sec-filing-lookalike", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "get_10k_summary",
+          "description": "Summarize an annual report filing.",
+          "input_schema_keys": ["ticker"]
+        }
+      ]
+    },
+    {
+      "id": "browser-automation-playwright",
+      "handle": "browser-automation-playwright",
+      "name": "Browser Automation (Playwright)",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/browser-automation-playwright/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.91,
+      "p50_latency_ms": 350.0,
+      "claim_verified": true,
+      "history_events": [],
+      "package": {"ecosystem": "npm", "name": "browser-automation-playwright", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "navigate",
+          "description": "Open a URL in a headless browser and return the rendered title.",
+          "input_schema_keys": ["url", "wait_until"]
+        },
+        {
+          "name": "extract_text",
+          "description": "Extract visible text from the current page.",
+          "input_schema_keys": ["selector"]
+        }
+      ]
+    },
+    {
+      "id": "openfda-drug-search",
+      "handle": "openfda-drug-search",
+      "name": "openFDA Drug Search",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/openfda-drug-search/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.93,
+      "p50_latency_ms": 280.0,
+      "claim_verified": true,
+      "history_events": [],
+      "package": {"ecosystem": "npm", "name": "openfda-drug-search", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "search_drugs",
+          "description": "Search drug labels and adverse event reports.",
+          "input_schema_keys": ["query", "limit"]
+        },
+        {
+          "name": "get_label",
+          "description": "Fetch the approved label for a drug name.",
+          "input_schema_keys": ["drug_name"]
+        }
+      ]
+    },
+    {
+      "id": "usgs-earthquake-feed",
+      "handle": "usgs-earthquake-feed",
+      "name": "USGS Earthquake Feed",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/usgs-earthquake-feed/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.90,
+      "p50_latency_ms": 400.0,
+      "claim_verified": true,
+      "history_events": [],
+      "package": {"ecosystem": "npm", "name": "usgs-earthquake-feed", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "get_feed",
+          "description": "Return recent earthquakes above a magnitude threshold.",
+          "input_schema_keys": ["min_magnitude", "window_hours"]
+        }
+      ]
+    },
+    {
+      "id": "arxiv-search",
+      "handle": "arxiv-search",
+      "name": "arXiv Paper Search",
+      "status": "live",
+      "endpoint_url": "https://api.example-public.org/arxiv-search/mcp",
+      "endpoint_ip": "93.184.216.34",
+      "reliability_30d": 0.90,
+      "p50_latency_ms": 380.0,
+      "claim_verified": false,
+      "history_events": [],
+      "package": {"ecosystem": "npm", "name": "arxiv-search", "version": "1.2.0"},
+      "tools": [
+        {
+          "name": "search_papers",
+          "description": "Search preprints by title, author, or category.",
+          "input_schema_keys": ["query", "category", "max_results"]
+        }
+      ]
+    }
+  ]
+}

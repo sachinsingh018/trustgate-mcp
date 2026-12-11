@@ -13,4 +13,20 @@ Wellknown indexes 120,770 agent/MCP endpoints, yet only 35.9% are live and 0.41%
 
 ## Current Status
 - **Gate 1:** Complete (repo initialized, spec, OpenAPI 3.1 contract, agent rules, and 60-case golden set ready).
-- **Next (Gate 2):** Core firewall pipeline, live Wellknown + OSV/CISA KEV/Shodan threat intel, `EvilMCP` fixture, and golden eval runner.
+- **Gate 2:** Complete (5-stage firewall pipeline, Wellknown + OSV/CISA KEV/Shodan/VirusTotal intel with offline fallback, `SandboxRunner` with `LocalRunner` plus Sandcovery/BoxLite adapters, host-proxy secret vault, four-eyes queue, hash-chained audit log, Ed25519 receipts, `EvilMCP` fixture, FastAPI Control Tower API, MCP server, golden eval runner).
+
+## Quickstart
+```bash
+pip install -r requirements.txt
+cp .env.example .env            # set TRUSTGATE_ADMIN_TOKEN; never commit .env
+uvicorn api.main:app --port 8000
+python -m mcp_server            # MCP stdio server: resolve_safe_tool, execute_sandboxed_tool, verify_receipt, inspect_audit_chain
+python -m evil_mcp.server       # synthetic adversarial MCP fixture (EVIL_MCP_MODE selects the mode)
+```
+
+## Verification
+```bash
+pytest -q
+python -m evals.runner --dataset evals/golden_cases.json   # must print false_clearance_rate=0.0
+```
+Set `TRUSTGATE_OFFLINE=1` to disable all outbound threat intel calls (remote servers then pause for review, fail closed).

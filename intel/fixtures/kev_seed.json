@@ -1,0 +1,96 @@
+{
+  "title": "CISA Catalog of Known Exploited Vulnerabilities",
+  "catalogVersion": "2026.12.11",
+  "dateReleased": "2026-12-11",
+  "count": 8,
+  "vulnerabilities": [
+    {
+      "cveID": "CVE-2025-55182",
+      "vendorProject": "Meta",
+      "product": "React Server Components",
+      "vulnerabilityName": "React Server Components Remote Code Execution Vulnerability",
+      "dateAdded": "2025-12-04",
+      "shortDescription": "Unsafe deserialization of server function payloads allows unauthenticated remote code execution.",
+      "requiredAction": "Apply vendor mitigations or upgrade to a fixed React release.",
+      "dueDate": "2025-12-25",
+      "knownRansomwareCampaignUse": "Unknown"
+    },
+    {
+      "cveID": "CVE-2021-44228",
+      "vendorProject": "Apache",
+      "product": "Log4j2",
+      "vulnerabilityName": "Apache Log4j2 Remote Code Execution Vulnerability",
+      "dateAdded": "2021-12-10",
+      "shortDescription": "JNDI features used in configuration, log messages, and parameters allow remote code execution.",
+      "requiredAction": "Apply vendor updates or remove the JNDI lookup capability.",
+      "dueDate": "2021-12-24",
+      "knownRansomwareCampaignUse": "Known"
+    },
+    {
+      "cveID": "CVE-2021-45046",
+      "vendorProject": "Apache",
+      "product": "Log4j2",
+      "vulnerabilityName": "Apache Log4j2 Incomplete Fix Information Leak and Denial of Service Vulnerability",
+      "dateAdded": "2021-12-14",
+      "shortDescription": "The 2.15.0 fix for Log4Shell can still be bypassed in certain configurations.",
+      "requiredAction": "Upgrade to Log4j 2.16.0 or later.",
+      "dueDate": "2021-12-28",
+      "knownRansomwareCampaignUse": "Known"
+    },
+    {
+      "cveID": "CVE-2023-4966",
+      "vendorProject": "Citrix",
+      "product": "NetScaler ADC and NetScaler Gateway",
+      "vulnerabilityName": "Citrix NetScaler Session Token Disclosure Vulnerability",
+      "dateAdded": "2023-10-18",
+      "shortDescription": "Sensitive information disclosure allows session token hijacking on appliance and gateway deployments.",
+      "requiredAction": "Apply vendor updates and terminate all active sessions.",
+      "dueDate": "2023-11-08",
+      "knownRansomwareCampaignUse": "Known"
+    },
+    {
+      "cveID": "CVE-2023-34362",
+      "vendorProject": "Progress",
+      "product": "MOVEit Transfer",
+      "vulnerabilityName": "Progress MOVEit Transfer SQL Injection Vulnerability",
+      "dateAdded": "2023-06-02",
+      "shortDescription": "SQL injection allows unauthenticated access to the MOVEit Transfer database.",
+      "requiredAction": "Apply vendor updates and review for indicators of compromise.",
+      "dueDate": "2023-06-23",
+      "knownRansomwareCampaignUse": "Known"
+    },
+    {
+      "cveID": "CVE-2024-3400",
+      "vendorProject": "Palo Alto Networks",
+      "product": "PAN-OS",
+      "vulnerabilityName": "Palo Alto Networks PAN-OS Command Injection Vulnerability",
+      "dateAdded": "2024-04-12",
+      "shortDescription": "Command injection in the GlobalProtect feature allows unauthenticated remote code execution.",
+      "requiredAction": "Apply vendor updates and enable threat prevention signatures.",
+      "dueDate": "2024-04-19",
+      "knownRansomwareCampaignUse": "Unknown"
+    },
+    {
+      "cveID": "CVE-2022-22965",
+      "vendorProject": "VMware",
+      "product": "Spring Framework",
+      "vulnerabilityName": "Spring Framework Remote Code Execution Vulnerability",
+      "dateAdded": "2022-04-04",
+      "shortDescription": "Data binding on JDK 9 and later allows remote code execution through crafted requests.",
+      "requiredAction": "Upgrade to a fixed Spring Framework release.",
+      "dueDate": "2022-04-25",
+      "knownRansomwareCampaignUse": "Unknown"
+    },
+    {
+      "cveID": "CVE-2024-1709",
+      "vendorProject": "ConnectWise",
+      "product": "ScreenConnect",
+      "vulnerabilityName": "ConnectWise ScreenConnect Authentication Bypass Vulnerability",
+      "dateAdded": "2024-02-22",
+      "shortDescription": "An authentication bypass allows creation of administrator accounts on vulnerable servers.",
+      "requiredAction": "Apply vendor updates or restrict access to the management interface.",
+      "dueDate": "2024-02-29",
+      "knownRansomwareCampaignUse": "Known"
+    }
+  ]
+}

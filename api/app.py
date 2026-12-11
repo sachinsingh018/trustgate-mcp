@@ -1,0 +1,229 @@
+"""FastAPI control tower API for TrustGate; routes mirror openapi.yaml."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from api.auth import require_admin
+from api.ratelimit import SlidingWindowLimiter, rate_limit
+from core.audit import AuditEntry
+from core.config import VERSION
+from core.models import StrictModel
+from core.queue import QueueCase
+from core.receipts import ReceiptRecord
+from core.schemas import (
+    EvilMcpModeState,
+    EvalRunRequest,
+    ExecuteRequest,
+    ExecuteResponse,
+    HealthResponse,
+    QueueDecisionRequest,
+    QueueStatusFilter,
+    ReceiptVerifyRequest,
+    ReceiptVerifyResponse,
+    ResolveRequest,
+    ResolveResponse,
+)
+from evals.metrics import EvalReport
+
+if TYPE_CHECKING:
+    from core.gateway import TrustGate
+
+MAX_BODY_BYTES = 256 * 1024
+
+
+class QueueListResponse(StrictModel):
+    cases: list[QueueCase]
+
+
+class AuditListResponse(StrictModel):
+    entries: list[AuditEntry]
+
+
+class AuditVerifyResponse(StrictModel):
+    valid: bool
+    total_entries: int
+    broken_seq: int | None
+
+
+def _declared_content_length(scope: Scope) -> int | None:
+    for name, value in scope.get("headers", []):
+        if name.lower() == b"content-length":
+            try:
+                return int(value)
+            except ValueError:
+                return None
+    return None
+
+
+async def _send_json(send: Send, status_code: int, payload: dict[str, Any]) -> None:
+    body = json.dumps(payload).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status_code,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+class BodySizeLimitMiddleware:
+    """Reject HTTP request bodies above `max_bytes` with 413 (declared and actual)."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int = MAX_BODY_BYTES) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        declared = _declared_content_length(scope)
+        if declared is not None and declared > self.max_bytes:
+            await _send_json(send, 413, {"detail": "request body too large"})
+            return
+
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body = message.get("body", b"")
+            total += len(body)
+            if total > self.max_bytes:
+                await _send_json(send, 413, {"detail": "request body too large"})
+                return
+            chunks.append(body)
+            if not message.get("more_body", False):
+                break
+
+        payload = b"".join(chunks)
+        replayed = False
+
+        async def replay_receive() -> Message:
+            nonlocal replayed
+            if replayed:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            replayed = True
+            return {"type": "http.request", "body": payload, "more_body": False}
+
+        await self.app(scope, replay_receive, send)
+
+
+def create_app(gateway: TrustGate | None = None) -> FastAPI:
+    """Build the API app around `gateway` (constructing the default when omitted)."""
+    if gateway is None:
+        from core.gateway import TrustGate as _TrustGate
+
+        gateway = _TrustGate()
+
+    app = FastAPI(title="TrustGate MCP Control Tower API", version=VERSION)
+    app.state.gateway = gateway
+    app.state.rate_limiter = SlidingWindowLimiter()
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)
+
+    @app.exception_handler(Exception)
+    async def _internal_error(_request: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse(status_code=500, content={"detail": "internal error"})
+
+    @app.get("/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
+        return gateway.health()
+
+    @app.post("/api/v1/resolve", response_model=ResolveResponse)
+    def resolve(payload: ResolveRequest) -> ResolveResponse:
+        return gateway.resolve(payload)
+
+    @app.post("/api/v1/execute", response_model=ExecuteResponse)
+    def execute(payload: ExecuteRequest) -> ExecuteResponse:
+        return gateway.execute(payload)
+
+    @app.get(
+        "/api/v1/queue",
+        response_model=QueueListResponse,
+        dependencies=[Depends(rate_limit("queue"))],
+    )
+    def list_queue(status: QueueStatusFilter = Query(default="pending")) -> QueueListResponse:
+        return QueueListResponse(cases=gateway.list_queue(status))
+
+    @app.post(
+        "/api/v1/queue/{case_id}/decision",
+        response_model=QueueCase,
+        dependencies=[Depends(rate_limit("admin"))],
+    )
+    def decide_case(
+        case_id: str,
+        payload: QueueDecisionRequest,
+        reviewer: str = Depends(require_admin),
+    ) -> QueueCase:
+        try:
+            return gateway.decide(case_id, payload, reviewer=reviewer)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="case not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/v1/evil-mcp/mode", response_model=EvilMcpModeState)
+    def get_evil_mcp_mode() -> EvilMcpModeState:
+        return gateway.get_mode()
+
+    @app.post(
+        "/api/v1/evil-mcp/mode",
+        response_model=EvilMcpModeState,
+        dependencies=[Depends(rate_limit("admin"))],
+    )
+    def set_evil_mcp_mode(
+        payload: EvilMcpModeState,
+        actor: str = Depends(require_admin),
+    ) -> EvilMcpModeState:
+        return gateway.set_mode(payload.mode, actor=actor)
+
+    @app.post("/api/v1/receipts/verify", response_model=ReceiptVerifyResponse)
+    def verify_receipt(payload: ReceiptVerifyRequest) -> ReceiptVerifyResponse:
+        return gateway.verify_receipt(payload.receipt_id)
+
+    @app.get("/api/v1/receipts/{receipt_id}", response_model=ReceiptRecord)
+    def get_receipt(receipt_id: str) -> ReceiptRecord:
+        record = gateway.get_receipt(receipt_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="receipt not found")
+        return record
+
+    @app.get("/api/v1/audit", response_model=AuditListResponse)
+    def list_audit(limit: int = Query(default=100, ge=1, le=500)) -> AuditListResponse:
+        return AuditListResponse(entries=gateway.audit_entries(limit))
+
+    @app.get("/api/v1/audit/verify", response_model=AuditVerifyResponse)
+    def verify_audit() -> AuditVerifyResponse:
+        result = gateway.verify_audit()
+        return AuditVerifyResponse(
+            valid=result.valid,
+            total_entries=result.total_entries,
+            broken_seq=result.broken_seq,
+        )
+
+    @app.post(
+        "/api/v1/evals/run",
+        response_model=EvalReport,
+        dependencies=[Depends(rate_limit("admin")), Depends(require_admin)],
+    )
+    def run_evals(payload: EvalRunRequest | None = Body(default=None)) -> EvalReport:
+        backend = payload.sandbox_backend if payload is not None else None
+        return gateway.run_evals(backend)
+
+    @app.get("/api/v1/evals/latest", response_model=EvalReport)
+    def latest_eval() -> EvalReport:
+        return gateway.latest_eval()
+
+    return app

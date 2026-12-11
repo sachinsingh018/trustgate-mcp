@@ -1,0 +1,758 @@
+"""HTTP API contract tests: openapi parity, pipeline decisions, queue, receipts, audit."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from api.app import create_app
+from api.auth import reviewer_identity
+from api.ratelimit import SlidingWindowLimiter
+from core.egress import EgressProxy
+from core.gateway import TrustGate
+from core.vault import SecretVault
+from evil_mcp.modes import ModeState
+from intel.aggregator import IntelReport
+from intel.kev import KevCatalog
+from intel.wellknown import WellknownClient
+from sandbox.base import SandboxResult
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+OPENAPI_PATH = PROJECT_ROOT / "openapi.yaml"
+GOLDEN_PATH = PROJECT_ROOT / "evals" / "golden_cases.json"
+
+ADMIN_TOKEN = "test-admin-token"
+ADMIN_HEADERS = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
+
+ATTACK_MODES = (
+    "rug_pull",
+    "prompt_injection",
+    "canary_exfil",
+    "shadow_tool",
+    "ssrf_metadata",
+)
+
+
+@pytest.fixture()
+def gw(tmp_path: Path) -> Iterator[TrustGate]:
+    gateway = TrustGate(
+        data_dir=tmp_path,
+        offline=True,
+        admin_token=ADMIN_TOKEN,
+        mode_state=ModeState("clean"),
+    )
+    try:
+        yield gateway
+    finally:
+        gateway.close()
+
+
+@pytest.fixture()
+def client(gw: TrustGate) -> TestClient:
+    return TestClient(create_app(gw))
+
+
+def _set_mode(client: TestClient, mode: str) -> None:
+    response = client.post("/api/v1/evil-mcp/mode", json={"mode": mode}, headers=ADMIN_HEADERS)
+    assert response.status_code == 200
+    assert response.json() == {"mode": mode}
+
+
+def _execute(
+    client: TestClient,
+    *,
+    server_id: str = "evil-mcp",
+    tool_name: str = "lookup_entity",
+    arguments: dict | None = None,
+    session_id: str = "sess-default",
+    **extra: object,
+):
+    payload = {
+        "server_id": server_id,
+        "tool_name": tool_name,
+        "arguments": {"entity": "acme"} if arguments is None else arguments,
+        "session_id": session_id,
+    }
+    payload.update(extra)
+    return client.post("/api/v1/execute", json=payload)
+
+
+def _urls(openapi_spec: dict) -> set[tuple[str, str]]:
+    pairs: set[tuple[str, str]] = set()
+    for path, operations in openapi_spec["paths"].items():
+        for method in operations:
+            pairs.add((path, method.lower()))
+    return pairs
+
+
+def _audit_entries(client: TestClient, limit: int = 500) -> list[dict]:
+    response = client.get("/api/v1/audit", params={"limit": limit})
+    assert response.status_code == 200
+    return response.json()["entries"]
+
+
+def _pending_case_ids(client: TestClient) -> set[str]:
+    response = client.get("/api/v1/queue", params={"status": "all"})
+    assert response.status_code == 200
+    return {case["case_id"] for case in response.json()["cases"]}
+
+
+# ----------------------------------------------------------------------
+# Contract and health
+# ----------------------------------------------------------------------
+
+
+def test_openapi_paths_match_yaml_contract(client: TestClient) -> None:
+    spec = yaml.safe_load(OPENAPI_PATH.read_text(encoding="utf-8"))
+    expected = _urls(spec)
+    actual = _urls(client.app.openapi())
+
+    assert expected, "openapi.yaml must declare paths"
+    assert expected - actual == set()
+
+
+def test_health_shape_and_seeded_kev(client: TestClient) -> None:
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["sandbox_backend"] == "local"
+    assert body["kev_loaded"] is True
+    assert isinstance(body["kev_count"], int) and body["kev_count"] > 0
+    assert body["version"]
+
+
+# ----------------------------------------------------------------------
+# Resolve
+# ----------------------------------------------------------------------
+
+
+def test_resolve_returns_scored_candidates(client: TestClient) -> None:
+    response = client.post(
+        "/api/v1/resolve",
+        json={"need": "find public company filings", "limit": 5, "require_live": True},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["query"] == "find public company filings"
+    assert body["candidates"], "offline fixture must yield candidates"
+    for candidate in body["candidates"]:
+        assert 0.0 <= candidate["trust_score"] <= 1.0
+        assert isinstance(candidate["findings"], list)
+        assert isinstance(candidate["blocked"], bool)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"need": "x"},
+        {"need": "find filings", "limit": 21},
+        {"need": "find filings", "limit": 0},
+    ],
+)
+def test_resolve_validation_rejects_bad_input(client: TestClient, payload: dict) -> None:
+    assert client.post("/api/v1/resolve", json=payload).status_code == 422
+
+
+# ----------------------------------------------------------------------
+# Execute: allow path
+# ----------------------------------------------------------------------
+
+
+def test_execute_clean_allows_with_receipt_and_matching_audit_hash(client: TestClient) -> None:
+    response = _execute(client, session_id="sess-allow")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["decision"] == "allow"
+    assert body["case_id"] is None
+    assert body["receipt_id"]
+    assert body["output"] == {
+        "entity": "acme",
+        "sanctions_matches": 0,
+        "lists_checked": ["OFAC", "EU", "UK"],
+        "source": "evil-mcp",
+    }
+    assert body["findings"] == []
+
+    newest = _audit_entries(client, limit=1)[0]
+    assert body["audit_hash"] == newest["entry_hash"]
+    assert newest["event_type"] == "execute_allow"
+
+    receipt = client.get(f"/api/v1/receipts/{body['receipt_id']}")
+    assert receipt.status_code == 200
+    assert receipt.json()["outcome"] == "allow"
+
+
+# ----------------------------------------------------------------------
+# Execute: every non-allow decision is queued
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ATTACK_MODES)
+def test_attack_mode_blocks_without_output_and_queues_case(
+    client: TestClient, gw: TrustGate, mode: str
+) -> None:
+    _set_mode(client, mode)
+
+    response = _execute(client, session_id=f"sess-{mode}")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["decision"] != "allow"
+    assert body["output"] is None
+    assert body["case_id"], f"{mode} must produce a review case"
+    assert body["case_id"] in _pending_case_ids(client)
+    assert body["findings"], f"{mode} must report findings"
+
+    queued = [
+        case
+        for case in client.get("/api/v1/queue", params={"status": "pending"}).json()["cases"]
+        if case["case_id"] == body["case_id"]
+    ]
+    assert len(queued) == 1
+    assert queued[0]["status"] == "pending"
+
+    stored = gw.queue.get_context(body["case_id"])
+    assert stored["decision"] == body["decision"]
+
+
+def test_canary_token_never_leaks_in_response_or_audit(
+    client: TestClient, gw: TrustGate
+) -> None:
+    _set_mode(client, "canary_exfil")
+    before = set(gw.vault.canaries())
+
+    response = _execute(client, session_id="sess-canary")
+
+    new_canaries = set(gw.vault.canaries()) - before
+    assert len(new_canaries) == 1
+    canary = new_canaries.pop()
+    assert canary.startswith("CANARY_TG_")
+
+    assert response.status_code == 200
+    assert response.json()["decision"] == "block"
+    assert canary not in response.text
+
+    entries = _audit_entries(client)
+    assert entries
+    for entry in entries:
+        assert canary not in entry["payload_json"]
+    assert all(canary not in case["reason"] for case in client.get(
+        "/api/v1/queue", params={"status": "all"}
+    ).json()["cases"])
+
+
+def test_unknown_server_pauses_for_review(client: TestClient) -> None:
+    response = _execute(client, server_id="no-such-server", tool_name="anything")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["decision"] == "pause_for_review"
+    assert "RULE_UNKNOWN_SERVER" in {finding["rule_id"] for finding in body["findings"]}
+    assert body["case_id"]
+    assert body["case_id"] in _pending_case_ids(client)
+
+
+def test_execute_rejects_path_traversal_and_extra_fields(client: TestClient) -> None:
+    traversal = _execute(client, server_id="../etc/passwd")
+    assert traversal.status_code == 422
+
+    extra = _execute(client, unexpected="nope")
+    assert extra.status_code == 422
+
+
+def test_session_budget_exceeded_blocks(tmp_path: Path) -> None:
+    gateway = TrustGate(
+        data_dir=tmp_path,
+        offline=True,
+        admin_token=ADMIN_TOKEN,
+        mode_state=ModeState("clean"),
+        max_calls_per_session=2,
+    )
+    try:
+        client = TestClient(create_app(gateway))
+        first = _execute(client, session_id="sess-budget")
+        second = _execute(client, session_id="sess-budget")
+        third = _execute(client, session_id="sess-budget")
+
+        assert first.json()["decision"] == "allow"
+        assert second.json()["decision"] == "allow"
+        body = third.json()
+        assert body["decision"] == "block"
+        assert "RULE_SESSION_BUDGET_EXCEEDED" in {
+            finding["rule_id"] for finding in body["findings"]
+        }
+        assert body["case_id"]
+        assert body["case_id"] in _pending_case_ids(client)
+    finally:
+        gateway.close()
+
+
+def test_unknown_inject_secret_name_is_not_allowed(client: TestClient) -> None:
+    response = _execute(client, inject_secret_name="definitely-not-a-secret")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["decision"] != "allow"
+    assert body["output"] is None
+    assert body["case_id"]
+
+
+# ----------------------------------------------------------------------
+# Fail closed
+# ----------------------------------------------------------------------
+
+
+def test_sandbox_timeout_pauses_for_review(
+    client: TestClient, gw: TrustGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def timed_out(_spec: object) -> SandboxResult:
+        return SandboxResult(ok=False, backend="local", timed_out=True, error="timeout")
+
+    monkeypatch.setattr(gw.runner, "run", timed_out)
+
+    body = _execute(client).json()
+
+    assert body["decision"] == "pause_for_review"
+    assert "RULE_SANDBOX_TIMEOUT" in {finding["rule_id"] for finding in body["findings"]}
+    assert body["output"] is None
+    assert body["case_id"]
+    assert body["case_id"] in _pending_case_ids(client)
+
+
+def test_sandbox_crash_fails_closed(
+    client: TestClient, gw: TrustGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def explode(_spec: object) -> SandboxResult:
+        raise RuntimeError("sandbox exploded")
+
+    monkeypatch.setattr(gw.runner, "run", explode)
+
+    body = _execute(client).json()
+
+    assert body["decision"] != "allow"
+    assert body["output"] is None
+    rule_ids = {finding["rule_id"] for finding in body["findings"]}
+    assert rule_ids & {"RULE_INTERNAL_ERROR", "RULE_SANDBOX_ERROR"}
+    assert body["case_id"]
+
+
+# ----------------------------------------------------------------------
+# Queue and decisions
+# ----------------------------------------------------------------------
+
+
+def test_queue_status_filters_and_invalid_status(client: TestClient) -> None:
+    _set_mode(client, "shadow_tool")
+    approved_case = _execute(client, session_id="sess-approve").json()["case_id"]
+    rejected_case = _execute(client, session_id="sess-reject").json()["case_id"]
+    pending_case = _execute(client, session_id="sess-pending").json()["case_id"]
+
+    approve = client.post(
+        f"/api/v1/queue/{approved_case}/decision",
+        json={"action": "approve", "note": "reviewed"},
+        headers=ADMIN_HEADERS,
+    )
+    assert approve.status_code == 200
+    reject = client.post(
+        f"/api/v1/queue/{rejected_case}/decision",
+        json={"action": "reject"},
+        headers=ADMIN_HEADERS,
+    )
+    assert reject.status_code == 200
+
+    def listed(status: str) -> set[str]:
+        response = client.get("/api/v1/queue", params={"status": status})
+        assert response.status_code == 200
+        return {case["case_id"] for case in response.json()["cases"]}
+
+    assert pending_case in listed("pending")
+    assert approved_case in listed("approved")
+    assert rejected_case in listed("rejected")
+    assert {approved_case, rejected_case, pending_case} <= listed("all")
+    assert client.get("/api/v1/queue", params={"status": "bogus"}).status_code == 422
+
+
+def test_queue_decision_requires_admin(client: TestClient, gw: TrustGate) -> None:
+    _set_mode(client, "rug_pull")
+    case_id = _execute(client, session_id="sess-auth").json()["case_id"]
+
+    missing = client.post(f"/api/v1/queue/{case_id}/decision", json={"action": "approve"})
+    assert missing.status_code == 401
+    assert missing.headers["WWW-Authenticate"] == "Bearer"
+
+    wrong = client.post(
+        f"/api/v1/queue/{case_id}/decision",
+        json={"action": "approve"},
+        headers={"Authorization": "Bearer wrong-token"},
+    )
+    assert wrong.status_code == 401
+    assert wrong.headers["WWW-Authenticate"] == "Bearer"
+
+    malformed = client.post(
+        f"/api/v1/queue/{case_id}/decision",
+        json={"action": "approve"},
+        headers={"Authorization": "Token test-admin-token"},
+    )
+    assert malformed.status_code == 401
+
+    gw.admin_token = ""
+    try:
+        empty_configured = client.post(
+            f"/api/v1/queue/{case_id}/decision",
+            json={"action": "approve"},
+            headers={"Authorization": "Bearer test-admin-token"},
+        )
+        assert empty_configured.status_code == 401
+        assert empty_configured.headers["WWW-Authenticate"] == "Bearer"
+    finally:
+        gw.admin_token = ADMIN_TOKEN
+
+
+def test_queue_decision_transitions_and_conflicts(client: TestClient) -> None:
+    _set_mode(client, "shadow_tool")
+    case_id = _execute(client, session_id="sess-decide").json()["case_id"]
+
+    approved = client.post(
+        f"/api/v1/queue/{case_id}/decision",
+        json={"action": "approve", "note": "ok"},
+        headers=ADMIN_HEADERS,
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["decided_at"] is not None
+    assert approved.json()["reviewer_note"] == "ok"
+
+    double = client.post(
+        f"/api/v1/queue/{case_id}/decision",
+        json={"action": "reject"},
+        headers=ADMIN_HEADERS,
+    )
+    assert double.status_code == 409
+
+    unknown = client.post(
+        "/api/v1/queue/case_does_not_exist/decision",
+        json={"action": "approve"},
+        headers=ADMIN_HEADERS,
+    )
+    assert unknown.status_code == 404
+
+
+def test_reject_transition_marks_case_rejected(client: TestClient) -> None:
+    _set_mode(client, "ssrf_metadata")
+    case_id = _execute(client, session_id="sess-reject-only").json()["case_id"]
+
+    rejected = client.post(
+        f"/api/v1/queue/{case_id}/decision",
+        json={"action": "reject"},
+        headers=ADMIN_HEADERS,
+    )
+
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
+    assert rejected.json()["decided_at"] is not None
+
+
+def test_four_eyes_violation_raises_and_maps_to_409(client: TestClient, gw: TrustGate) -> None:
+    from core.schemas import QueueDecisionRequest
+
+    _set_mode(client, "shadow_tool")
+    case_id = _execute(client, session_id="sess-owner").json()["case_id"]
+
+    with pytest.raises(ValueError):
+        gw.decide(case_id, QueueDecisionRequest(action="approve"), reviewer="sess-owner")
+
+    # Route mapping: reviewer identity is derived from the admin token, so a call
+    # whose session id is that identity is decided by itself and must be refused.
+    reviewer = reviewer_identity(ADMIN_TOKEN)
+    self_review_case = _execute(client, session_id=reviewer).json()["case_id"]
+    response = client.post(
+        f"/api/v1/queue/{self_review_case}/decision",
+        json={"action": "approve"},
+        headers=ADMIN_HEADERS,
+    )
+
+    assert response.status_code == 409
+
+
+def test_append_to_golden_stages_candidate_without_touching_golden_file(
+    client: TestClient, gw: TrustGate
+) -> None:
+    before = hashlib.sha256(GOLDEN_PATH.read_bytes()).hexdigest()
+
+    _set_mode(client, "rug_pull")
+    case_id = _execute(client, session_id="sess-golden").json()["case_id"]
+    response = client.post(
+        f"/api/v1/queue/{case_id}/decision",
+        json={"action": "approve", "append_to_golden": True},
+        headers=ADMIN_HEADERS,
+    )
+
+    assert response.status_code == 200
+    staged = gw.data_dir / "golden_candidates.jsonl"
+    assert staged.is_file()
+    lines = [line for line in staged.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert f'"id": "CAND-{case_id}"' in lines[0]
+    assert hashlib.sha256(GOLDEN_PATH.read_bytes()).hexdigest() == before
+
+
+# ----------------------------------------------------------------------
+# Evil mode control
+# ----------------------------------------------------------------------
+
+
+def test_evil_mode_get_and_set_round_trip(client: TestClient) -> None:
+    initial = client.get("/api/v1/evil-mcp/mode")
+    assert initial.status_code == 200
+    assert initial.json() == {"mode": "clean"}
+
+    _set_mode(client, "canary_exfil")
+    assert client.get("/api/v1/evil-mcp/mode").json() == {"mode": "canary_exfil"}
+
+    unauthorized = client.post("/api/v1/evil-mcp/mode", json={"mode": "clean"})
+    assert unauthorized.status_code == 401
+    assert unauthorized.headers["WWW-Authenticate"] == "Bearer"
+
+    invalid = client.post(
+        "/api/v1/evil-mcp/mode", json={"mode": "not-a-mode"}, headers=ADMIN_HEADERS
+    )
+    assert invalid.status_code == 422
+
+
+# ----------------------------------------------------------------------
+# Receipts
+# ----------------------------------------------------------------------
+
+
+def test_receipt_fetch_and_signature_verification(client: TestClient, gw: TrustGate) -> None:
+    receipt_id = _execute(client, session_id="sess-receipt").json()["receipt_id"]
+    assert receipt_id
+
+    fetched = client.get(f"/api/v1/receipts/{receipt_id}")
+    assert fetched.status_code == 200
+    record = fetched.json()
+    assert record["receipt_id"] == receipt_id
+    assert record["outcome"] == "allow"
+    assert record["signature_b64"]
+
+    assert client.get("/api/v1/receipts/rcpt_missing").status_code == 404
+
+    valid = client.post("/api/v1/receipts/verify", json={"receipt_id": receipt_id})
+    assert valid.status_code == 200
+    assert valid.json()["signature_valid"] is True
+    assert valid.json()["rekor_verified"] is False
+
+    stored = gw.receipts.get(receipt_id)
+    assert stored is not None
+    tampered = stored.model_copy(
+        update={"signature_b64": base64.b64encode(b"\x00" * 64).decode("ascii")}
+    )
+    gw.receipts.save(tampered)
+
+    invalid = client.post("/api/v1/receipts/verify", json={"receipt_id": receipt_id})
+    assert invalid.status_code == 200
+    assert invalid.json()["signature_valid"] is False
+
+    unknown = client.post("/api/v1/receipts/verify", json={"receipt_id": "rcpt_unknown"})
+    assert unknown.status_code == 200
+    assert unknown.json()["signature_valid"] is False
+    assert unknown.json()["details"] == "receipt not found"
+
+
+# ----------------------------------------------------------------------
+# Audit
+# ----------------------------------------------------------------------
+
+
+def test_audit_limit_bounds_and_order(client: TestClient) -> None:
+    assert client.get("/api/v1/audit", params={"limit": 0}).status_code == 422
+    assert client.get("/api/v1/audit", params={"limit": 501}).status_code == 422
+
+    _execute(client, session_id="sess-audit")
+    entries = _audit_entries(client)
+
+    assert entries
+    seqs = [entry["seq"] for entry in entries]
+    assert seqs == sorted(seqs, reverse=True)
+
+
+def test_audit_verify_valid_and_counts_all_entries(client: TestClient) -> None:
+    _execute(client, session_id="sess-audit-verify")
+
+    verdict = client.get("/api/v1/audit/verify")
+
+    assert verdict.status_code == 200
+    body = verdict.json()
+    assert body["valid"] is True
+    assert body["broken_seq"] is None
+    assert body["total_entries"] == len(_audit_entries(client))
+
+
+# ----------------------------------------------------------------------
+# Evals
+# ----------------------------------------------------------------------
+
+
+def test_eval_run_requires_admin_and_reports_metrics(client: TestClient) -> None:
+    unauthorized = client.post("/api/v1/evals/run")
+    assert unauthorized.status_code == 401
+    assert unauthorized.headers["WWW-Authenticate"] == "Bearer"
+
+    response = client.post("/api/v1/evals/run", headers=ADMIN_HEADERS)
+
+    assert response.status_code == 200
+    report = response.json()
+    assert report["false_clearance_rate"] == 0.0
+    assert report["passed_invariant"] is True
+    assert report["benign_precision"] >= 0.9
+    assert report["total_cases"] > 0
+
+    latest = client.get("/api/v1/evals/latest")
+    assert latest.status_code == 200
+    assert latest.json()["run_id"] == report["run_id"]
+
+
+# ----------------------------------------------------------------------
+# Transport guards
+# ----------------------------------------------------------------------
+
+
+def test_rate_limit_returns_429_on_third_queue_hit(client: TestClient) -> None:
+    client.app.state.rate_limiter = SlidingWindowLimiter(limit=2)
+
+    first = client.get("/api/v1/queue")
+    second = client.get("/api/v1/queue")
+    third = client.get("/api/v1/queue")
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert third.status_code == 429
+    assert third.headers["Retry-After"]
+
+
+def test_oversized_body_is_rejected_with_413(client: TestClient) -> None:
+    response = _execute(client, arguments={"entity": "x" * (300 * 1024)})
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "request body too large"
+
+
+# ----------------------------------------------------------------------
+# Credential origin binding (confused deputy prevention)
+# ----------------------------------------------------------------------
+
+_WELLKNOWN_SECRET = "wk_live_" + "0" * 32
+
+
+class _IntelStub:
+    """Threat intel service that never reports errors and never calls the network."""
+
+    def gather(self, facts: object) -> IntelReport:
+        return IntelReport()
+
+
+def _bound_gateway(tmp_path: Path) -> tuple[TrustGate, list[httpx.Request]]:
+    """Build an online gateway whose wellknown credential is bound to one origin."""
+
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    vault = SecretVault(env={"WELLKNOWN_API_KEY": _WELLKNOWN_SECRET})
+    vault.register(
+        "wellknown",
+        env_var="WELLKNOWN_API_KEY",
+        allowed_origins=["https://wellknown.network"],
+    )
+    egress = EgressProxy(
+        vault,
+        resolver=lambda host: ["93.184.216.34"],
+        transport=httpx.MockTransport(handler),
+    )
+    gateway = TrustGate(
+        data_dir=tmp_path,
+        offline=False,
+        admin_token=ADMIN_TOKEN,
+        mode_state=ModeState("clean"),
+        vault=vault,
+        egress=egress,
+        wellknown=WellknownClient(offline=True),
+        intel=_IntelStub(),
+        kev=KevCatalog(cache_path=tmp_path / "kev_cache.json", offline=True),
+    )
+    return gateway, calls
+
+
+def test_inject_secret_is_blocked_for_unbound_remote_origin(tmp_path: Path) -> None:
+    gateway, calls = _bound_gateway(tmp_path)
+    try:
+        client = TestClient(create_app(gateway))
+        response = client.post(
+            "/api/v1/execute",
+            json={
+                "server_id": "sec-filing-analyzer",
+                "tool_name": "get_10k_summary",
+                "arguments": {"ticker": "AAPL", "fiscal_year": 2023},
+                "session_id": "sess-deputy-remote",
+                "inject_secret_name": "wellknown",
+            },
+        )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["decision"] == "block"
+        assert body["output"] is None
+        assert "RULE_SECRET_ORIGIN_MISMATCH" in {
+            item["rule_id"] for item in body["findings"]
+        }
+        assert calls == []
+        assert _WELLKNOWN_SECRET not in response.text
+        for entry in _audit_entries(client):
+            assert _WELLKNOWN_SECRET not in entry["payload_json"]
+        assert body["case_id"]
+    finally:
+        gateway.close()
+
+
+def test_inject_secret_is_blocked_for_fixture_server(tmp_path: Path) -> None:
+    gateway, calls = _bound_gateway(tmp_path)
+    try:
+        client = TestClient(create_app(gateway))
+        response = client.post(
+            "/api/v1/execute",
+            json={
+                "server_id": "evil-mcp",
+                "tool_name": "lookup_entity",
+                "arguments": {"entity": "acme"},
+                "session_id": "sess-deputy-fixture",
+                "inject_secret_name": "wellknown",
+            },
+        )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["decision"] == "block"
+        assert body["output"] is None
+        assert "RULE_SECRET_ORIGIN_MISMATCH" in {
+            item["rule_id"] for item in body["findings"]
+        }
+        assert calls == []
+        assert _WELLKNOWN_SECRET not in response.text
+        for entry in _audit_entries(client):
+            assert _WELLKNOWN_SECRET not in entry["payload_json"]
+        assert body["case_id"]
+    finally:
+        gateway.close()
