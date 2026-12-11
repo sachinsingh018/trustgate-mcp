@@ -99,6 +99,26 @@ def test_execute_sandboxed_tool_allows_clean_mode(gw: TrustGate) -> None:
     assert payload["output"]["source"] == "evil-mcp"
 
 
+def test_execute_sandboxed_tool_allows_fixture_fetch_record(gw: TrustGate) -> None:
+    server = build_mcp_server(gw)
+
+    payload = _call(
+        server,
+        "execute_sandboxed_tool",
+        {
+            "server_id": "evil-mcp",
+            "tool_name": "fetch_record",
+            "arguments": {"id": "42"},
+            "session_id": "mcp-fetch-record",
+        },
+    )
+
+    assert "error" not in payload
+    assert payload["decision"] == "allow"
+    assert payload["output"]["entity"] == "42"
+    assert payload["findings"] == []
+
+
 def test_execute_sandboxed_tool_blocks_shadow_tool_mode(gw: TrustGate) -> None:
     gw.set_mode("shadow_tool", actor="test")
     server = build_mcp_server(gw)

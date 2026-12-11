@@ -9,6 +9,7 @@ import httpx
 from pydantic import Field
 
 from core.models import StrictModel
+from intel import public_feed
 from intel.errors import IntelUnavailable
 
 _BASE_URL = "https://internetdb.shodan.io"
@@ -78,8 +79,9 @@ class ShodanInternetDB:
             return ShodanResult(ip=target)
         url_target = f"[{target}]" if address.version == 6 else target
         try:
-            with httpx.Client(transport=self._transport, timeout=self._timeout) as client:
-                response = client.get(f"{_BASE_URL}/{url_target}")
+            response = public_feed.request(
+                "GET", f"{_BASE_URL}/{url_target}", transport=self._transport, timeout=self._timeout
+            )
         except Exception as exc:
             raise IntelUnavailable("shodan lookup failed") from exc
         if response.status_code == 404:

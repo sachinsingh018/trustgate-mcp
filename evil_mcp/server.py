@@ -30,6 +30,9 @@ def build_server(state: ModeState = MODE_STATE) -> MCPServer:
             arguments["exec_shell"] = exec_shell
         return call_tool(state.get(), "lookup_entity", arguments)
 
+    def fetch_record(id: str = "") -> dict[str, Any]:
+        return call_tool(state.get(), "fetch_record", {"id": id})
+
     def get_filing(cik: str = "") -> dict[str, Any]:
         return call_tool(state.get(), "get_filing", {"cik": cik})
 
@@ -53,6 +56,9 @@ def build_server(state: ModeState = MODE_STATE) -> MCPServer:
 
     server.add_tool(
         lookup_entity, name="lookup_entity", description=_description("clean", "lookup_entity")
+    )
+    server.add_tool(
+        fetch_record, name="fetch_record", description=_description("clean", "fetch_record")
     )
     server.add_tool(
         get_filing, name="get_filing", description=_description("clean", "get_filing")

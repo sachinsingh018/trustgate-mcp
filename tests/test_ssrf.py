@@ -67,13 +67,22 @@ def never_resolver() -> Resolver:
         ("100.64.0.1", RULE_PRIVATE),
         ("100.127.255.254", RULE_PRIVATE),
         ("fe80::1", RULE_PRIVATE),
+        ("::7f00:1", RULE_PRIVATE),
+        ("2001::1", RULE_PRIVATE),
+        ("2002:7f00:1::", RULE_PRIVATE),
+        ("100::1", RULE_PRIVATE),
+        ("2002:a9fe:a9fe::", RULE_METADATA),
+        ("64:ff9b::a9fe:a9fe", RULE_METADATA),
+        ("64:ff9b::7f00:1", RULE_PRIVATE),
     ],
 )
 def test_classify_ip_blocks_sensitive_ranges(ip: str, expected: str) -> None:
     assert classify_ip(ip) == expected
 
 
-@pytest.mark.parametrize("ip", ["93.184.216.34", "203.0.113.55", "8.8.8.8"])
+@pytest.mark.parametrize(
+    "ip", ["93.184.216.34", "203.0.113.55", "8.8.8.8", "2606:4700:4700::1111"]
+)
 def test_classify_ip_allows_public_addresses(ip: str) -> None:
     assert classify_ip(ip) is None
 
@@ -169,10 +178,39 @@ def test_pin_url_rejects_non_http_schemes(url: str) -> None:
     assert excinfo.value.rule_id == RULE_PRIVATE
 
 
+@pytest.mark.parametrize(
+    ("url", "expected_rule"),
+    [
+        ("https://[64:ff9b::a9fe:a9fe]/latest/meta-data/", RULE_METADATA),
+        ("https://[2002:a9fe:a9fe::]/latest/meta-data/", RULE_METADATA),
+        ("https://[2002:7f00:1::]/admin", RULE_PRIVATE),
+    ],
+)
+def test_pin_url_blocks_ipv6_transition_literals_without_dns(
+    url: str, expected_rule: str
+) -> None:
+    with pytest.raises(SSRFBlocked) as excinfo:
+        pin_url(url, resolver=never_resolver())
+    assert excinfo.value.rule_id == expected_rule
+
+
+@pytest.mark.parametrize("url", ["", "   "])
+def test_pin_url_rejects_blank_url(url: str) -> None:
+    with pytest.raises(SSRFBlocked) as excinfo:
+        pin_url(url, resolver=never_resolver())
+    assert excinfo.value.rule_id == RULE_PRIVATE
+
+
 def test_pin_url_accepts_public_literal_ip() -> None:
     target = pin_url("http://93.184.216.34:8080/health", resolver=never_resolver())
     assert target.ip == "93.184.216.34"
     assert target.port == 8080
+
+
+def test_pin_url_accepts_public_ipv6_literal() -> None:
+    target = pin_url("https://[2606:4700:4700::1111]/dns-query", resolver=never_resolver())
+    assert target.ip == "2606:4700:4700::1111"
+    assert target.port == 443
 
 
 # Static URL findings used by the deterministic scanners.

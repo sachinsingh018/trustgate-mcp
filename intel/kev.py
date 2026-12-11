@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from core.config import get_settings
+from intel import public_feed
 
 _FEED_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 _SEED_PATH = Path(__file__).resolve().parent / "fixtures" / "kev_seed.json"
@@ -117,8 +118,9 @@ class KevCatalog:
         return ids, fresh
 
     def _download(self) -> frozenset[str]:
-        with httpx.Client(transport=self._transport, timeout=_TIMEOUT_SECONDS) as client:
-            response = client.get(_FEED_URL)
+        response = public_feed.request(
+            "GET", _FEED_URL, transport=self._transport, timeout=_TIMEOUT_SECONDS
+        )
         response.raise_for_status()
         data = response.json()
         ids = _extract_ids(data)

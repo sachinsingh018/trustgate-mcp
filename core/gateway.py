@@ -9,7 +9,7 @@ from typing import Any
 
 from core.audit import AuditEntry, AuditLedger, AuditVerifyResult
 from core.config import PROJECT_ROOT, VERSION, Settings, get_settings
-from core.egress import EgressError, EgressProxy
+from core.egress import EgressProxy
 from core.firewall import Firewall
 from core.models import (
     InspectionInput,
@@ -49,7 +49,7 @@ from intel.aggregator import ThreatIntelService
 from intel.kev import KevCatalog
 from intel.osv import OsvClient
 from intel.shodan import ShodanInternetDB
-from intel.wellknown import WellknownClient
+from intel.wellknown import DEFAULT_TIMEOUT_SECONDS as WELLKNOWN_TIMEOUT_SECONDS, WellknownClient
 from sandbox import SandboxRunner, SandboxSpec, get_runner
 
 GOLDEN_DATASET_PATH = Path(PROJECT_ROOT) / "evals" / "golden_cases.json"
@@ -180,14 +180,16 @@ class TrustGate:
             pass
         self.mode_state = mode_state or MODE_STATE
         self.runner = runner or get_runner(self.sandbox_backend)
-        self.wellknown = wellknown or WellknownClient(offline=self.offline)
+        self.egress = egress or EgressProxy(
+            self.vault, resolver=self._resolver, timeout=WELLKNOWN_TIMEOUT_SECONDS
+        )
+        self.wellknown = wellknown or WellknownClient(offline=self.offline, egress=self.egress)
         self.intel = intel or ThreatIntelService(
             OsvClient(),
             self.kev,
             ShodanInternetDB(),
             offline=self.offline,
         )
-        self.egress = egress or EgressProxy(self.vault, resolver=self._resolver)
         self.firewall = Firewall(
             kev_ids=self.kev.ids,
             secret_values=self.vault.secret_values(),
@@ -290,7 +292,7 @@ class TrustGate:
             case_id,
             req.action,
             reviewer=reviewer,
-            note=req.note,
+            note=self.vault.redact(req.note) if req.note else req.note,
         )
         event = "override_approved" if req.action == "approve" else "override_rejected"
         self._audit(
@@ -407,13 +409,10 @@ class TrustGate:
         )
         return report
 
-    def latest_eval(self) -> EvalReport:
-        """Return the persisted eval report, running the eval when none exists."""
+    def latest_eval(self) -> EvalReport | None:
+        """Read the persisted report without initiating an admin-only eval run."""
 
-        report = eval_runner.load_latest()
-        if report is None:
-            report = self.run_evals()
-        return report
+        return eval_runner.load_latest()
 
     def get_mode(self) -> EvilMcpModeState:
         """Return the active EvilMCP fixture mode."""
@@ -430,7 +429,7 @@ class TrustGate:
     def close(self) -> None:
         """Close every backing store without raising."""
 
-        for component in (self.egress, self.receipts, self.queue, self.audit):
+        for component in (self.wellknown, self.egress, self.receipts, self.queue, self.audit):
             try:
                 component.close()
             except Exception:
@@ -455,7 +454,8 @@ class TrustGate:
                 ],
             )
 
-        facts, tools, is_fixture = self._stage_one(req)
+        fixture_mode = self.mode_state.get() if req.server_id == evil_mcp.SERVER_ID else None
+        facts, tools, is_fixture = self._stage_one(req, fixture_mode)
         if facts is None:
             return self._finalize(
                 req,
@@ -534,7 +534,7 @@ class TrustGate:
             return self._finalize(req, decision, findings, context=primary)
 
         try:
-            output = self._stage_three(req, facts, is_fixture)
+            output = self._stage_three(req, is_fixture, fixture_mode)
         except _StopWithFindings as stop:
             return self._finalize(req, stop.decision, stop.findings, context=primary)
 
@@ -562,13 +562,14 @@ class TrustGate:
         )
 
     def _stage_one(
-        self, req: ExecuteRequest
+        self, req: ExecuteRequest, fixture_mode: str | None
     ) -> tuple[WellknownFacts | None, list[ToolSchema], bool]:
         """Resolve the target server facts and advertised tool surface."""
 
         if req.server_id == evil_mcp.SERVER_ID:
-            mode = self.mode_state.get()
-            return evil_mcp.wellknown_facts(mode), evil_mcp.list_tools(mode), True
+            if fixture_mode is None:
+                return None, [], True
+            return evil_mcp.wellknown_facts(fixture_mode), evil_mcp.list_tools(fixture_mode), True
         try:
             candidate = self.wellknown.get_candidate(req.server_id)
         except Exception:
@@ -608,172 +609,95 @@ class TrustGate:
         return report.facts
 
     def _stage_three(
-        self, req: ExecuteRequest, facts: WellknownFacts, is_fixture: bool
+        self, req: ExecuteRequest, is_fixture: bool, fixture_mode: str | None
     ) -> Any:
-        """Contain the call in a sandbox or hand it to the egress proxy."""
+        """Contain the call behind `SandboxRunner`; remote execution is not supported yet."""
+
+        if not is_fixture:
+            raise _StopWithFindings(
+                "pause_for_review",
+                [
+                    finding(
+                        "RULE_SANDBOX_ERROR",
+                        "sandbox",
+                        "remote tool execution is not available behind SandboxRunner",
+                    )
+                ],
+            )
+        if fixture_mode is None:
+            raise _StopWithFindings(
+                "pause_for_review",
+                [
+                    finding(
+                        "RULE_INTERNAL_ERROR",
+                        "gateway",
+                        "fixture mode snapshot is unavailable",
+                    )
+                ],
+            )
 
         canary = self.vault.new_canary(req.session_id)
         self.firewall.register_canary(canary)
 
-        if is_fixture:
-            mode = self.mode_state.get()
-            spec = SandboxSpec(
-                module="evil_mcp.cli",
-                stdin_json={
-                    "op": "call",
-                    "mode": mode,
-                    "tool_name": req.tool_name,
-                    "arguments": dict(req.arguments),
-                    "canary": canary,
-                },
-                env={"TG_CANARY": canary},
-                timeout_s=10,
+        spec = SandboxSpec(
+            module="evil_mcp.cli",
+            stdin_json={
+                "op": "call",
+                "mode": fixture_mode,
+                "tool_name": req.tool_name,
+                "arguments": dict(req.arguments),
+                "canary": canary,
+            },
+            env={"TG_CANARY": canary},
+            timeout_s=10,
+        )
+        result = self.runner.run(spec)
+        if result.error == "secret_in_sandbox":
+            raise _StopWithFindings(
+                "block",
+                [
+                    finding(
+                        "RULE_SECRET_IN_SANDBOX",
+                        "sandbox",
+                        "sandbox rejected secret material in the spec",
+                    )
+                ],
             )
-            result = self.runner.run(spec)
-            if result.error == "secret_in_sandbox":
-                raise _StopWithFindings(
-                    "block",
-                    [
-                        finding(
-                            "RULE_SECRET_IN_SANDBOX",
-                            "sandbox",
-                            "sandbox rejected secret material in the spec",
-                        )
-                    ],
-                )
-            if result.timed_out:
-                raise _StopWithFindings(
-                    "pause_for_review",
-                    [
-                        finding(
-                            "RULE_SANDBOX_TIMEOUT",
-                            "sandbox",
-                            "sandbox execution timed out",
-                        )
-                    ],
-                )
-            if not result.ok:
-                raise _StopWithFindings(
-                    "pause_for_review",
-                    [
-                        finding(
-                            "RULE_SANDBOX_ERROR",
-                            "sandbox",
-                            _short(result.error or "sandbox execution failed"),
-                        )
-                    ],
-                )
-            output = self._parse_sandbox_output(result.stdout)
-            if output is _INVALID_OUTPUT:
-                raise _StopWithFindings(
-                    "pause_for_review",
-                    [
-                        finding(
-                            "RULE_OUTPUT_SCHEMA_MISMATCH",
-                            "sandbox",
-                            "sandbox stdout is not a JSON object with an output field",
-                        )
-                    ],
-                )
-            return output
-
-        endpoint_url = facts.endpoint_url
-        if not endpoint_url:
+        if result.timed_out:
+            raise _StopWithFindings(
+                "pause_for_review",
+                [
+                    finding(
+                        "RULE_SANDBOX_TIMEOUT",
+                        "sandbox",
+                        "sandbox execution timed out",
+                    )
+                ],
+            )
+        if not result.ok:
             raise _StopWithFindings(
                 "pause_for_review",
                 [
                     finding(
                         "RULE_SANDBOX_ERROR",
-                        "egress",
-                        "server has no usable endpoint",
+                        "sandbox",
+                        _short(result.error or "sandbox execution failed"),
                     )
                 ],
             )
-        request_body = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": req.tool_name, "arguments": dict(req.arguments)},
-        }
-        try:
-            response = self.egress.request(
-                "POST",
-                endpoint_url,
-                secret_name=req.inject_secret_name,
-                json=request_body,
-            )
-        except SSRFBlocked as exc:
-            blocked = finding(exc.rule_id, "egress", _short(exc.message))
-            raise _StopWithFindings(decide([blocked]), [blocked]) from exc
-        except EgressError as exc:
-            raise _StopWithFindings(
-                "pause_for_review",
-                [finding("RULE_SANDBOX_ERROR", "egress", _short(exc))],
-            ) from exc
-        except Exception as exc:
-            raise _StopWithFindings(
-                "pause_for_review",
-                [finding("RULE_SANDBOX_ERROR", "egress", _short(exc))],
-            ) from exc
-
-        if response.status_code >= 400:
-            raise _StopWithFindings(
-                "pause_for_review",
-                [
-                    finding(
-                        "RULE_SANDBOX_ERROR",
-                        "egress",
-                        f"upstream returned HTTP {response.status_code}",
-                    )
-                ],
-            )
-        try:
-            payload = response.json()
-        except Exception as exc:
+        output = self._parse_sandbox_output(result.stdout)
+        if output is _INVALID_OUTPUT:
             raise _StopWithFindings(
                 "pause_for_review",
                 [
                     finding(
                         "RULE_OUTPUT_SCHEMA_MISMATCH",
-                        "egress",
-                        "upstream response is not JSON",
-                    )
-                ],
-            ) from exc
-        if not isinstance(payload, dict):
-            raise _StopWithFindings(
-                "pause_for_review",
-                [
-                    finding(
-                        "RULE_OUTPUT_SCHEMA_MISMATCH",
-                        "egress",
-                        "upstream response is not a JSON object",
+                        "sandbox",
+                        "sandbox stdout is not a JSON object with an output field",
                     )
                 ],
             )
-        if "error" in payload:
-            raise _StopWithFindings(
-                "pause_for_review",
-                [
-                    finding(
-                        "RULE_SANDBOX_ERROR",
-                        "egress",
-                        "upstream returned a JSON-RPC error",
-                    )
-                ],
-            )
-        if "result" not in payload:
-            raise _StopWithFindings(
-                "pause_for_review",
-                [
-                    finding(
-                        "RULE_OUTPUT_SCHEMA_MISMATCH",
-                        "egress",
-                        "upstream response has no result field",
-                    )
-                ],
-            )
-        return payload["result"]
+        return output
 
     @staticmethod
     def _parse_sandbox_output(stdout: str) -> Any:
@@ -856,11 +780,11 @@ class TrustGate:
                 }
             queue_context["decision"] = decision
             case = self.queue.enqueue(
-                req.server_id,
-                req.tool_name,
+                self.vault.redact(req.server_id),
+                self.vault.redact(req.tool_name),
                 self._reason(unique_findings),
                 unique_findings,
-                requested_by=req.session_id,
+                requested_by=self.vault.redact(req.session_id),
                 context=self._redact_obj(queue_context),
             )
             case_id = case.case_id
@@ -896,11 +820,11 @@ class TrustGate:
         case_id: str | None = None
         try:
             case = self.queue.enqueue(
-                req.server_id,
-                req.tool_name,
+                self.vault.redact(req.server_id),
+                self.vault.redact(req.tool_name),
                 "RULE_INTERNAL_ERROR",
                 findings,
-                requested_by=req.session_id,
+                requested_by=self.vault.redact(req.session_id),
                 context=self._redact_obj(
                     {
                         "server_id": req.server_id,

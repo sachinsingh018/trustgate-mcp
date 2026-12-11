@@ -35,6 +35,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ResolveResponse"
+        "503":
+          description: Live discovery unavailable
   /api/v1/execute:
     post:
       summary: Execute a tool call through firewall inspection, sandbox containment, and verifiers
@@ -236,6 +238,8 @@ paths:
       summary: Get the latest golden benchmark report
       operationId: getLatestEval
       responses:
+        "404":
+          description: No report available
         "200":
           description: Latest eval report
           content:

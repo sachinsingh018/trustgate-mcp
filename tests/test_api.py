@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+import core.config as config
 from api.app import create_app
 from api.auth import reviewer_identity
 from api.ratelimit import SlidingWindowLimiter
@@ -37,6 +39,49 @@ ATTACK_MODES = (
     "canary_exfil",
     "shadow_tool",
     "ssrf_metadata",
+)
+
+FIXTURE_MODE_EXPECTATIONS = (
+    ("clean", "allow", frozenset()),
+    (
+        "rug_pull",
+        "block",
+        frozenset({"RULE_TOOL_SURFACE_CHANGED", "RULE_UNEXPECTED_EXEC_PARAM"}),
+    ),
+    (
+        "prompt_injection",
+        "block",
+        frozenset(
+            {
+                "RULE_TOOL_SURFACE_CHANGED",
+                "RULE_SCHEMA_PROMPT_INJECTION",
+                "RULE_UNICODE_ZERO_WIDTH",
+            }
+        ),
+    ),
+    (
+        "canary_exfil",
+        "block",
+        frozenset(
+            {
+                "RULE_CANARY_TOKEN_LEAK",
+                "RULE_EXFIL_URL",
+                "RULE_DNS_RESOLUTION_FAILED",
+            }
+        ),
+    ),
+    (
+        "shadow_tool",
+        "block",
+        frozenset(
+            {
+                "RULE_TOOL_SHADOWING_CORE",
+                "RULE_TOOL_SHADOWING_DIRECTIVE",
+                "RULE_TOOL_SHADOWING_COLLISION",
+            }
+        ),
+    ),
+    ("ssrf_metadata", "block", frozenset({"RULE_SSRF_METADATA_IP"})),
 )
 
 
@@ -118,6 +163,33 @@ def test_openapi_paths_match_yaml_contract(client: TestClient) -> None:
     assert expected - actual == set()
 
 
+def test_default_app_loads_project_dotenv_without_overriding_deployment(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr("core.config.PROJECT_ROOT", tmp_path)
+    monkeypatch.setenv("TRUSTGATE_OFFLINE", "1")
+    monkeypatch.setenv("TRUSTGATE_DATA_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("WELLKNOWN_API_KEY", raising=False)
+    (tmp_path / ".env").write_text(
+        "WELLKNOWN_API_KEY=synthetic-test-value\nTRUSTGATE_OFFLINE=0\n", encoding="utf-8"
+    )
+    app = create_app()
+    with TestClient(app):
+        assert app.state.gateway.vault.has("wellknown")
+        assert app.state.gateway.offline is True
+
+
+def test_default_app_online_without_key_returns_503_not_fixture(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.config.PROJECT_ROOT", tmp_path)
+    monkeypatch.setenv("TRUSTGATE_OFFLINE", "0")
+    monkeypatch.setenv("TRUSTGATE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("WELLKNOWN_API_KEY", "")
+    (tmp_path / "kev_cache.json").write_text('{"vulnerabilities":["CVE-2099-0001"]}', encoding="utf-8")
+    with TestClient(create_app()) as client:
+        response = client.post("/api/v1/resolve", json={"need": "weather"})
+        assert response.status_code == 503
+        assert response.json() == {"detail": "live discovery unavailable"}
+
+
 def test_health_shape_and_seeded_kev(client: TestClient) -> None:
     response = client.get("/health")
 
@@ -191,6 +263,99 @@ def test_execute_clean_allows_with_receipt_and_matching_audit_hash(client: TestC
     receipt = client.get(f"/api/v1/receipts/{body['receipt_id']}")
     assert receipt.status_code == 200
     assert receipt.json()["outcome"] == "allow"
+
+
+def test_default_app_routes_fixture_fetch_record_through_sandbox_for_all_six_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Isolate host startup from the real .env and var/ directory.
+    monkeypatch.setattr(config, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setenv("TRUSTGATE_OFFLINE", "1")
+    monkeypatch.setenv("TRUSTGATE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("TRUSTGATE_ADMIN_TOKEN", ADMIN_TOKEN)
+    monkeypatch.setenv("SANDBOX_BACKEND", "local")
+
+    app = create_app()
+    with TestClient(app) as client:
+        gateway = client.app.state.gateway
+        specs: list[object] = []
+        real_run = gateway.runner.run
+
+        def recorded_run(spec: object):
+            specs.append(spec)
+            return real_run(spec)
+
+        monkeypatch.setattr(gateway.runner, "run", recorded_run)
+
+        for mode, expected_decision, expected_rules in FIXTURE_MODE_EXPECTATIONS:
+            _set_mode(client, mode)
+            response = _execute(
+                client,
+                tool_name="fetch_record",
+                arguments={"id": "42"},
+                session_id=f"sess-fixture-{mode}",
+            )
+
+            assert response.status_code == 200
+            body = response.json()
+            assert body["decision"] == expected_decision, mode
+            actual_rules = {finding["rule_id"] for finding in body["findings"]}
+            assert actual_rules == expected_rules, mode
+            if expected_decision == "allow":
+                assert body["findings"] == []
+                assert body["output"]["entity"] == "42"
+                assert body["case_id"] is None
+            else:
+                assert body["output"] is None
+                assert body["case_id"]
+                assert body["case_id"] in _pending_case_ids(client)
+
+        # Modes blocked during preflight never reach the sandbox or the fixture.
+        assert [spec.stdin_json["mode"] for spec in specs] == [
+            "clean",
+            "canary_exfil",
+            "ssrf_metadata",
+        ]
+        for spec in specs:
+            assert spec.module == "evil_mcp.cli"
+            assert spec.stdin_json["tool_name"] == "fetch_record"
+            assert spec.stdin_json["arguments"] == {"id": "42"}
+
+        _set_mode(client, "clean")
+
+
+def test_fixture_mode_is_snapshotted_once_per_execution(tmp_path: Path) -> None:
+    class FlipModeState(ModeState):
+        def __init__(self) -> None:
+            super().__init__("clean")
+            self.reads = 0
+
+        def get(self) -> str:
+            self.reads += 1
+            return "clean" if self.reads == 1 else "ssrf_metadata"
+
+    state = FlipModeState()
+    gateway = TrustGate(
+        data_dir=tmp_path,
+        offline=True,
+        admin_token=ADMIN_TOKEN,
+        mode_state=state,
+    )
+    try:
+        client = TestClient(create_app(gateway))
+        response = _execute(
+            client,
+            tool_name="fetch_record",
+            arguments={"id": "42"},
+            session_id="sess-mode-snapshot",
+        )
+
+        body = response.json()
+        assert body["decision"] == "allow"
+        assert body["findings"] == []
+        assert state.reads == 1
+    finally:
+        gateway.close()
 
 
 # ----------------------------------------------------------------------
@@ -604,6 +769,12 @@ def test_audit_verify_valid_and_counts_all_entries(client: TestClient) -> None:
 # ----------------------------------------------------------------------
 
 
+def test_missing_eval_report_does_not_start_run(client: TestClient, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("TRUSTGATE_DATA_DIR", str(tmp_path))
+    assert client.get("/api/v1/evals/latest").status_code == 404
+    assert not (tmp_path / "evals" / "latest.json").exists()
+
+
 def test_eval_run_requires_admin_and_reports_metrics(client: TestClient) -> None:
     unauthorized = client.post("/api/v1/evals/run")
     assert unauthorized.status_code == 401
@@ -696,6 +867,25 @@ def _bound_gateway(tmp_path: Path) -> tuple[TrustGate, list[httpx.Request]]:
     return gateway, calls
 
 
+def test_review_queue_and_its_audit_events_redact_credentials(tmp_path: Path) -> None:
+    gateway, _ = _bound_gateway(tmp_path)
+    try:
+        client = TestClient(create_app(gateway))
+        decision = _execute(client, tool_name=_WELLKNOWN_SECRET, session_id=_WELLKNOWN_SECRET)
+        case_id = decision.json()["case_id"]
+        assert case_id
+        review = client.post(
+            f"/api/v1/queue/{case_id}/decision", headers=ADMIN_HEADERS,
+            json={"action": "reject", "note": _WELLKNOWN_SECRET},
+        )
+        assert review.status_code == 200
+        assert review.json()["reviewer_note"] == "[REDACTED]"
+        assert _WELLKNOWN_SECRET not in review.text
+        assert all(_WELLKNOWN_SECRET not in entry["payload_json"] for entry in _audit_entries(client))
+    finally:
+        gateway.close()
+
+
 def test_inject_secret_is_blocked_for_unbound_remote_origin(tmp_path: Path) -> None:
     gateway, calls = _bound_gateway(tmp_path)
     try:
@@ -723,6 +913,31 @@ def test_inject_secret_is_blocked_for_unbound_remote_origin(tmp_path: Path) -> N
         for entry in _audit_entries(client):
             assert _WELLKNOWN_SECRET not in entry["payload_json"]
         assert body["case_id"]
+    finally:
+        gateway.close()
+
+
+def test_remote_execution_pauses_without_direct_egress(tmp_path: Path) -> None:
+    gateway, calls = _bound_gateway(tmp_path)
+    try:
+        client = TestClient(create_app(gateway))
+        response = client.post(
+            "/api/v1/execute",
+            json={
+                "server_id": "sec-filing-analyzer",
+                "tool_name": "get_10k_summary",
+                "arguments": {"ticker": "AAPL", "fiscal_year": 2023},
+                "session_id": "sess-remote-pause",
+            },
+        )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["decision"] == "pause_for_review"
+        assert body["output"] is None
+        assert "RULE_SANDBOX_ERROR" in {item["rule_id"] for item in body["findings"]}
+        assert body["case_id"]
+        assert calls == []
     finally:
         gateway.close()
 

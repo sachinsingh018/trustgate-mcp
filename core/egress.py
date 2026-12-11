@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
+from http.cookiejar import Cookie, CookieJar
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -13,8 +15,38 @@ from core.vault import SecretBindingError, SecretVault
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
-# Credential headers a caller must never supply; the vault attaches them.
-REFUSED_CALLER_HEADERS = frozenset({"authorization", "cookie", "x-apikey"})
+# RFC 7230 token characters for methods and header names.
+_HTTP_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+# Visible ASCII only: CR, LF, NUL, and other controls must never reach a header.
+_HEADER_VALUE = re.compile(r"^[\x20-\x7e]*$")
+
+# Headers a caller must never supply: the vault attaches credentials, and the
+# proxy owns framing, routing, and hop-by-hop headers.
+REFUSED_CALLER_HEADERS = frozenset(
+    {
+        "api-key",
+        "authorization",
+        "connection",
+        "content-encoding",
+        "content-length",
+        "content-type",
+        "cookie",
+        "expect",
+        "host",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "set-cookie",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "x-api-key",
+        "x-apikey",
+        "x-auth-token",
+        "x-goog-api-key",
+    }
+)
 
 
 class EgressError(Exception):
@@ -28,11 +60,47 @@ def _url_host(host: str) -> str:
     return host
 
 
+def _header_host(host: str) -> str:
+    """IDNA-encode a hostname so Host and SNI stay valid ASCII."""
+
+    if ":" in host:
+        return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
+
+
+class _DiscardingCookies(CookieJar):
+    """Never store cookies: the transport URL identifies a pinned IP, not an origin."""
+
+    def set_cookie(self, cookie: Cookie) -> None:
+        return None
+
+
+def _validated_caller_headers(headers: dict[str, str] | None) -> dict[str, str]:
+    """Return caller headers after syntax and ownership checks."""
+
+    validated: dict[str, str] = {}
+    for key, value in (headers or {}).items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise EgressError("caller header names and values must be strings")
+        if not _HTTP_TOKEN.fullmatch(key):
+            raise EgressError(f"caller header name {key!r} is not a valid HTTP token")
+        if key.lower() in REFUSED_CALLER_HEADERS:
+            raise EgressError(f"caller header {key} is refused; the egress proxy owns it")
+        if not _HEADER_VALUE.fullmatch(value):
+            raise EgressError(f"caller header {key} has an unsafe value")
+        validated[key] = value
+    return validated
+
+
 class EgressProxy:
     """Outbound HTTP client that pins DNS, blocks SSRF, and injects secrets.
 
-    Requests never follow redirects (3xx responses are returned to the caller)
-    and never carry caller-supplied credentials. Any DNS pinning failure raises
+    Requests never follow redirects (3xx responses are returned to the caller),
+    never carry caller-supplied credentials, and never replay cookies a server
+    set on an earlier response. Any DNS pinning failure raises
     `core.ssrf.SSRFBlocked`; any other transport problem raises `EgressError`.
     """
 
@@ -48,10 +116,20 @@ class EgressProxy:
         self._vault = vault
         self._resolver = resolver
         self._allow_http = allow_http
+        # trust_env=False keeps HTTP(S)_PROXY, ALL_PROXY, and SSL_CERT_FILE from
+        # hijacking a pinned request. Keepalive is disabled so a connection to a
+        # pinned IP is never reused for another hostname, which would skip
+        # certificate verification for that hostname and its SNI value.
         self._client = httpx.Client(
+            cookies=_DiscardingCookies(),
             transport=transport,
             timeout=timeout,
             follow_redirects=False,
+            verify=True,
+            trust_env=False,
+            http1=True,
+            http2=False,
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=0),
         )
 
     def request(
@@ -64,12 +142,11 @@ class EgressProxy:
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         """Issue one pinned request, attaching the named vault secret host-side."""
-        caller_headers: dict[str, str] = dict(headers or {})
-        for key in caller_headers:
-            if key.lower() in REFUSED_CALLER_HEADERS:
-                raise EgressError(
-                    f"caller header {key} is refused; credentials are attached by the vault"
-                )
+        if not isinstance(method, str) or not _HTTP_TOKEN.fullmatch(method):
+            raise EgressError("invalid http method")
+        if not isinstance(url, str) or not url.strip():
+            raise EgressError("url is required")
+        caller_headers = _validated_caller_headers(headers)
 
         if secret_name is not None and not self._vault.allows(secret_name, url):
             raise EgressError(
@@ -83,6 +160,8 @@ class EgressProxy:
                 raise EgressError("plaintext http is disabled; use https or allow_http")
         elif scheme != "https":
             raise EgressError(f"unsupported URL scheme: {target.scheme or 'none'}")
+        if secret_name is not None and scheme != "https":
+            raise EgressError("credentials are only attached over https")
 
         parts = urlsplit(target.url)
         default_port = DEFAULT_PORTS[scheme]
@@ -94,16 +173,12 @@ class EgressProxy:
             (scheme, pinned_netloc, parts.path or "/", parts.query, "")
         )
 
-        host_netloc = _url_host(str(target.host))
+        header_host = _header_host(str(target.host))
+        host_netloc = _url_host(header_host)
         if port != default_port:
             host_netloc = f"{host_netloc}:{port}"
 
-        request_headers = {
-            key: value for key, value in caller_headers.items() if key.lower() != "host"
-        }
-        request_headers["Host"] = host_netloc
-        extensions = {"sni_hostname": str(target.host)} if scheme == "https" else None
-
+        request_headers = dict(caller_headers)
         if secret_name is not None:
             try:
                 request_headers.update(self._vault.proxy_headers(secret_name, url))
@@ -111,6 +186,13 @@ class EgressProxy:
                 raise EgressError(
                     f"secret {secret_name} is not bound to destination origin"
                 ) from exc
+        # The proxy owns Host: drop any vault or caller variant, then pin the
+        # original hostname so the upstream sees the name that was validated.
+        request_headers = {
+            key: value for key, value in request_headers.items() if key.lower() != "host"
+        }
+        request_headers["Host"] = host_netloc
+        extensions = {"sni_hostname": header_host} if scheme == "https" else None
 
         try:
             return self._client.request(

@@ -29,4 +29,6 @@ python -m evil_mcp.server       # synthetic adversarial MCP fixture (EVIL_MCP_MO
 pytest -q
 python -m evals.runner --dataset evals/golden_cases.json   # must print false_clearance_rate=0.0
 ```
-Set `TRUSTGATE_OFFLINE=1` to disable all outbound threat intel calls (remote servers then pause for review, fail closed).
+Set `TRUSTGATE_OFFLINE=1` for bundled discovery data. In online mode, a missing or failed Wellknown response returns HTTP 503, not fixture candidates. Remote tool calls pause rather than bypass `SandboxRunner`; discovery does not execute the returned servers.
+
+For a local smoke check, select a mode using the admin-protected `/api/v1/evil-mcp/mode` endpoint, then POST `{"server_id":"evil-mcp","tool_name":"fetch_record","arguments":{"id":"42"}}` to `/api/v1/execute`. `clean` allows the result; the other five modes withhold it and return their firewall findings.

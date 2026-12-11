@@ -1,11 +1,20 @@
-"""Wellknown resolve, candidate, history, and receipt client with fixture fallback."""
+"""Wellknown resolve, candidate, history, and receipt client.
+
+Live calls go through the origin-bound `core.egress.EgressProxy`: the API key is
+attached host-side from the vault, DNS is pinned and SSRF-checked, and every
+request is bounded by a 15 second timeout. When the client is configured for
+offline use it serves the bundled fixture. When live evidence is expected but
+missing, the client fails closed and never substitutes fixture records.
+"""
 
 from __future__ import annotations
 
 import json
+import logging
 import math
-import os
 import re
+import threading
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -14,10 +23,30 @@ import httpx
 from pydantic import Field
 
 from core.config import get_settings
+from core.egress import EgressError, EgressProxy
 from core.models import PackageFacts, StrictModel, ToolSchema, WellknownFacts
+from core.ssrf import SSRFBlocked
+from core.vault import SecretVault, origin_of_url
+from intel.errors import IntelUnavailable
+
+_log = logging.getLogger(__name__)
 
 _FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "wellknown_fixture.json"
 _AGENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+DEFAULT_TIMEOUT_SECONDS = 15.0
+_LIVE_STATUS = "live"
+_WELLKNOWN_SECRET = "wellknown"
+_MAX_REASON_LENGTH = 160
+_HISTORY_EVENT_KEYS = (
+    "history_events",
+    "historyEvents",
+    "events",
+    "history",
+    "items",
+    "recentEvents",
+    "recent_events",
+)
+_HISTORY_KIND_KEYS = ("kinds", "event_kinds", "eventKinds")
 
 
 class WellknownCandidate(StrictModel):
@@ -88,6 +117,61 @@ def _maybe_bool(value: Any) -> bool:
     return False
 
 
+def _rate(value: Any) -> float:
+    """Normalize a success rate that may arrive as a 0..1 ratio or a percentage."""
+
+    rate = _maybe_float(value)
+    if rate is None:
+        return 0.0
+    if rate > 1.0:
+        rate /= 100.0
+    return min(1.0, max(0.0, rate))
+
+
+def _reliability(raw: dict[str, Any]) -> float:
+    value = _first(raw, "reliability30d", "reliability_30d", "reliability")
+    if isinstance(value, dict):
+        value = _first(value, "successRate", "success_rate", "success")
+    return _rate(value)
+
+
+def _p50_latency(raw: dict[str, Any]) -> float | None:
+    value = _first(raw, "p50LatencyMs", "p50_latency_ms", "p50Latency", "latency_ms")
+    if isinstance(value, dict):
+        value = _first(value, "p50Ms", "p50_ms", "p50")
+    if value is None:
+        reliability = _first(raw, "reliability")
+        if isinstance(reliability, dict):
+            value = _first(reliability, "p50Ms", "p50_ms", "p50")
+    latency = _maybe_float(value)
+    if latency is None or latency < 0:
+        return None
+    return latency
+
+
+def _endpoint_url(raw: dict[str, Any]) -> str | None:
+    direct = _as_str(
+        _first(
+            raw,
+            "primaryEndpointUrl",
+            "primary_endpoint_url",
+            "endpointUrl",
+            "endpoint_url",
+            "url",
+        )
+    )
+    if direct is not None:
+        return direct
+    endpoints = _first(raw, "endpoints", "endpoint_list", "endpointList")
+    if isinstance(endpoints, list):
+        for endpoint in endpoints:
+            if isinstance(endpoint, dict):
+                url = _as_str(_first(endpoint, "url", "endpointUrl", "endpoint_url"))
+                if url is not None:
+                    return url
+    return None
+
+
 def _input_schema_keys(raw: dict[str, Any]) -> list[str]:
     keys = _first(raw, "input_schema_keys", "inputSchemaKeys", "schema_keys")
     if isinstance(keys, list):
@@ -119,21 +203,48 @@ def _map_tool(raw: Any) -> ToolSchema | None:
     return ToolSchema(name=name, description=description, input_schema_keys=_input_schema_keys(raw))
 
 
-def _map_history(raw: Any) -> list[str]:
+def _map_tools(raw: Any) -> list[ToolSchema]:
     if isinstance(raw, dict):
-        raw = _first(raw, "history_events", "historyEvents", "events", "history", "items") or []
+        raw = _first(
+            raw, "tools", "items", "schemas", "toolSchemas", "tool_schemas", "entries"
+        )
     if not isinstance(raw, list):
         return []
-    events: list[str] = []
-    for item in raw:
-        if isinstance(item, str):
-            if item.strip():
-                events.append(item.strip())
-        elif isinstance(item, dict):
-            name = _as_str(_first(item, "event", "event_type", "eventType", "type", "name"))
-            if name is not None:
-                events.append(name)
-    return events
+    tools: list[ToolSchema] = []
+    for raw_tool in raw:
+        tool = _map_tool(raw_tool)
+        if tool is not None:
+            tools.append(tool)
+    return tools
+
+
+def _event_name(item: Any) -> str | None:
+    if isinstance(item, str):
+        return _as_str(item)
+    if isinstance(item, dict):
+        return _as_str(_first(item, "kind", "event", "event_type", "eventType", "type", "name"))
+    return None
+
+
+def _map_history(raw: Any) -> list[str]:
+    if isinstance(raw, dict):
+        events = _first(raw, *_HISTORY_EVENT_KEYS)
+        kinds = _first(raw, *_HISTORY_KIND_KEYS)
+    else:
+        events = raw
+        kinds = None
+    mapped: list[str] = []
+    if isinstance(events, list):
+        for item in events:
+            name = _event_name(item)
+            if name is not None and name not in mapped:
+                mapped.append(name)
+    if not mapped and isinstance(kinds, list):
+        for item in kinds:
+            name = _event_name(item)
+            if name is not None and name not in mapped:
+                mapped.append(name)
+    return mapped
 
 
 def _map_package(raw: Any) -> PackageFacts | None:
@@ -158,28 +269,21 @@ def _map_candidate(item: Any) -> WellknownCandidate | None:
     handle = _as_str(_first(item, "handle", "agent_handle", "agentHandle")) or agent_id
     name = _as_str(_first(item, "name", "display_name", "displayName")) or handle
     status = (_as_str(_first(item, "status", "state")) or "unknown").lower()
-    raw_tools = _first(item, "tools", "tool_schemas", "toolSchemas") or []
-    tools: list[ToolSchema] = []
-    if isinstance(raw_tools, list):
-        for raw_tool in raw_tools:
-            tool = _map_tool(raw_tool)
-            if tool is not None:
-                tools.append(tool)
     return WellknownCandidate(
         id=agent_id,
         handle=handle,
         name=name,
         status=status,
-        endpoint_url=_as_str(_first(item, "endpointUrl", "endpoint_url", "url")),
+        endpoint_url=_endpoint_url(item),
         endpoint_ip=_as_str(_first(item, "endpointIp", "endpoint_ip", "ip")),
-        reliability_30d=_maybe_float(_first(item, "reliability30d", "reliability_30d", "reliability")) or 0.0,
-        p50_latency_ms=_maybe_float(
-            _first(item, "p50LatencyMs", "p50_latency_ms", "p50Latency", "latency_ms")
-        ),
+        reliability_30d=_reliability(item),
+        p50_latency_ms=_p50_latency(item),
         claim_verified=_maybe_bool(_first(item, "claimVerified", "claim_verified", "verified")),
-        history_events=_map_history(_first(item, "historyEvents", "history_events", "history")),
+        history_events=_map_history(
+            _first(item, "historyEvents", "history_events", "history", "recentEvents", "recent_events")
+        ),
         package=_map_package(_first(item, "package", "packageFacts", "package_facts")),
-        tools=tools,
+        tools=_map_tools(_first(item, "tools", "tool_schemas", "toolSchemas", "toolSurface", "tool_surface")),
     )
 
 
@@ -187,13 +291,18 @@ def _extract_candidates(payload: Any) -> list[Any]:
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
-        for key in ("results", "candidates", "agents", "servers"):
+        for key in ("candidates", "results", "agents", "servers"):
             value = payload.get(key)
             if isinstance(value, list):
                 return value
         data = payload.get("data")
         if isinstance(data, list):
             return data
+        if isinstance(data, dict):
+            for key in ("candidates", "results", "agents", "servers"):
+                value = data.get(key)
+                if isinstance(value, list):
+                    return value
     raise ValueError("unexpected wellknown response shape")
 
 
@@ -202,7 +311,7 @@ def _extract_single(payload: Any) -> dict[str, Any] | None:
         first = payload[0] if payload else None
         return first if isinstance(first, dict) else None
     if isinstance(payload, dict):
-        for key in ("candidate", "agent", "result", "data", "server"):
+        for key in ("candidate", "agent", "result", "data", "server", "record"):
             value = payload.get(key)
             if isinstance(value, dict):
                 return value
@@ -250,8 +359,21 @@ def _latency_key(candidate: WellknownCandidate) -> float:
     return candidate.p50_latency_ms if candidate.p50_latency_ms is not None else math.inf
 
 
-def _sort_by_quality(candidates: list[WellknownCandidate]) -> list[WellknownCandidate]:
-    return sorted(candidates, key=lambda item: (-item.reliability_30d, _latency_key(item), item.id))
+def _safe_reason(exc: BaseException) -> str:
+    """Render a bounded reason that cannot carry a secret or untrusted text."""
+
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"http status {exc.response.status_code}"
+    if isinstance(exc, SSRFBlocked):
+        return f"ssrf policy blocked {exc.rule_id}"
+    if isinstance(exc, EgressError):
+        if isinstance(exc.__cause__, httpx.TimeoutException):
+            return "egress request timed out"
+        return "egress request failed"
+    if isinstance(exc, (ValueError, TypeError, KeyError)):
+        return "invalid response payload"
+    reason = type(exc).__name__
+    return reason[:_MAX_REASON_LENGTH]
 
 
 @lru_cache(maxsize=1)
@@ -283,38 +405,160 @@ def _fixture_candidates() -> list[WellknownCandidate]:
 
 
 class WellknownClient:
-    """Query the Wellknown index, with a bundled fixture used whenever live data is unavailable."""
+    """Query the Wellknown index through the origin-bound egress proxy.
+
+    Offline clients serve the bundled fixture. Online clients never fall back to
+    the fixture: a missing live answer raises `IntelUnavailable` (or returns
+    None/[] for single-record lookups) so the gateway pauses instead of executing
+    against stale records.
+    """
 
     def __init__(
         self,
         base_url: str | None = None,
         api_key: str | None = None,
         *,
+        egress: EgressProxy | None = None,
         transport: httpx.BaseTransport | None = None,
-        timeout: float = 5.0,
+        resolver: Callable[[str], list[str]] | None = None,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
         offline: bool = False,
+        secret_name: str = _WELLKNOWN_SECRET,
     ) -> None:
         settings = get_settings()
         self.base_url = (base_url or settings.wellknown_base_url).rstrip("/")
-        key = api_key if api_key is not None else os.environ.get("WELLKNOWN_API_KEY", "")
-        self._api_key = key.strip()
-        self._transport = transport
-        self._timeout = timeout
+        self.timeout = float(timeout)
         self.offline = offline or settings.offline
-        self.last_source = "fixture"
+        self.secret_name = secret_name
+        self._provenance = threading.local()
+        self._default_source = "fixture" if self.offline else "unknown"
+        self._default_reason: str | None = "offline mode" if self.offline else None
+        self._config_reason: str | None = None
+
+        self._egress = egress
+        self._owns_egress = False
+        self._live_enabled = False
+
+        if self.offline:
+            return
+        if self._egress is not None:
+            self._live_enabled = api_key is None or bool(
+                api_key.strip() if isinstance(api_key, str) else ""
+            )
+            return
+        vault = self._secret_vault(api_key)
+        if vault is None:
+            return
+        built = self._build_egress(vault, transport, resolver)
+        if built is None:
+            return
+        self._egress = built
+        self._owns_egress = True
+        self._live_enabled = True
+
+    def _secret_vault(self, api_key: str | None) -> SecretVault | None:
+        """Bind the credential without retaining its raw value on the client.
+
+        Environment keys come from `SecretVault.from_env()` and stay bound to
+        their configured origin, so a caller cannot rebind them to an arbitrary
+        `base_url`. An explicit key is a test/deployment override and may bind
+        the constructor URL.
+        """
+
+        if api_key is not None:
+            key = api_key.strip() if isinstance(api_key, str) else ""
+            if not key:
+                self._config_reason = "wellknown api key is not configured"
+                self._record("unavailable", self._config_reason)
+                return None
+            try:
+                origin = origin_of_url(self.base_url)
+            except ValueError:
+                self._config_reason = "wellknown base url is not an https origin"
+                self._record("unavailable", self._config_reason)
+                return None
+            vault = SecretVault(env={"WELLKNOWN_API_KEY": key})
+            try:
+                vault.register(
+                    self.secret_name, env_var="WELLKNOWN_API_KEY", allowed_origins=[origin]
+                )
+            except (TypeError, ValueError):
+                self._config_reason = "wellknown secret binding is invalid"
+                self._record("unavailable", self._config_reason)
+                return None
+            return vault
+
+        vault = SecretVault.from_env()
+        if not vault.has(self.secret_name):
+            self._config_reason = "wellknown api key is not configured"
+            self._record("unavailable", self._config_reason)
+            return None
+        if not vault.allows(self.secret_name, f"{self.base_url}/resolve"):
+            self._config_reason = "wellknown secret is not bound to this base url"
+            self._record("unavailable", self._config_reason)
+            return None
+        return vault
+
+    def _build_egress(
+        self,
+        vault: SecretVault,
+        transport: httpx.BaseTransport | None,
+        resolver: Callable[[str], list[str]] | None,
+    ) -> EgressProxy | None:
+        kwargs: dict[str, Any] = {"transport": transport, "timeout": self.timeout}
+        if resolver is not None:
+            kwargs["resolver"] = resolver
+        try:
+            return EgressProxy(vault, **kwargs)
+        except (TypeError, ValueError):
+            self._config_reason = "wellknown egress client is unavailable"
+            self._record("unavailable", self._config_reason)
+            return None
+
+    @property
+    def last_source(self) -> str:
+        """Provenance for this thread's most recent call (shared client safe)."""
+
+        return getattr(self._provenance, "source", self._default_source)
+
+    @property
+    def last_reason(self) -> str | None:
+        """Bounded, secret-free fallback reason for this thread's most recent call."""
+
+        return getattr(self._provenance, "reason", self._default_reason)
+
+    def _record(self, source: str, reason: str | None = None) -> None:
+        self._provenance.source = source
+        self._provenance.reason = reason
+
+    def _record_failure(self, operation: str, exc: BaseException) -> str:
+        reason = _safe_reason(exc)
+        self._record("unavailable", reason)
+        _log.warning("wellknown %s failed; failing closed: %s", operation, reason)
+        return reason
+
+    def _record_fixture(self) -> None:
+        reason = self.last_reason or "offline mode"
+        self._record("fixture", reason)
+        _log.info("wellknown serving bundled fixture: %s", reason)
 
     def _can_call_live(self) -> bool:
-        return not self.offline and bool(self._api_key)
+        return not self.offline and self._live_enabled and self._egress is not None
 
-    def _headers(self) -> dict[str, str]:
-        headers = {"Accept": "application/json"}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
-        return headers
+    def _unavailable_error(self, operation: str) -> IntelUnavailable:
+        reason = self.last_reason or self._config_reason or f"{operation} unavailable"
+        return IntelUnavailable(f"wellknown {operation} unavailable: {reason}")
 
     def _request(self, method: str, url: str, *, body: Any = None) -> httpx.Response:
-        with httpx.Client(transport=self._transport, timeout=self._timeout) as client:
-            return client.request(method, url, json=body, headers=self._headers())
+        if self._egress is None:
+            raise EgressError("wellknown egress client is not configured")
+        return self._egress.request(
+            method,
+            url,
+            secret_name=self.secret_name,
+            headers={"Accept": "application/json"},
+            json=body,
+        )
 
     @staticmethod
     def _validate_agent_id(agent_id: str) -> str:
@@ -326,31 +570,40 @@ class WellknownClient:
     def resolve(
         self, need: str, *, limit: int = 5, require_live: bool = True
     ) -> list[WellknownCandidate]:
-        """Rank candidate servers for a need, falling back to the bundled fixture on any failure."""
+        """Rank candidate servers for a need, or fail closed when live evidence is missing."""
 
         max_results = max(0, int(limit))
-        if self._can_call_live():
-            try:
-                response = self._request(
-                    "POST",
-                    f"{self.base_url}/resolve",
-                    body={"need": need, "limit": max_results, "requireLive": require_live},
-                )
-                response.raise_for_status()
-                raw = _extract_candidates(response.json())
-                candidates = [
-                    candidate
-                    for candidate in (_map_candidate(item) for item in raw)
-                    if candidate is not None
-                ]
-                if require_live:
-                    candidates = [item for item in candidates if item.status == "live"]
-                self.last_source = "live"
-                return _sort_by_quality(candidates)[:max_results]
-            except Exception:
-                pass
-        self.last_source = "fixture"
-        return self._fixture_resolve(need, max_results, require_live)
+        if self.offline:
+            self._record_fixture()
+            return self._fixture_resolve(need, max_results, require_live)
+        if not self._can_call_live():
+            self._record(
+                "unavailable",
+                self.last_reason or self._config_reason or "wellknown live client is not configured",
+            )
+            raise self._unavailable_error("resolve")
+        try:
+            response = self._request(
+                "POST",
+                f"{self.base_url}/resolve",
+                body={"need": need, "limit": max_results, "requireLive": require_live},
+            )
+            response.raise_for_status()
+            raw = _extract_candidates(response.json())
+            candidates: list[WellknownCandidate] = []
+            for item in raw:
+                candidate = _map_candidate(item)
+                if candidate is not None:
+                    candidates.append(candidate)
+            if raw and not candidates:
+                raise ValueError("wellknown resolve candidates could not be mapped")
+            if require_live:
+                candidates = [item for item in candidates if item.status == _LIVE_STATUS]
+            self._record("live")
+            return candidates[:max_results]
+        except Exception as exc:
+            reason = self._record_failure("resolve", exc)
+            raise IntelUnavailable(f"wellknown resolve unavailable: {reason}") from exc
 
     def _fixture_resolve(
         self, need: str, limit: int, require_live: bool
@@ -358,7 +611,7 @@ class WellknownClient:
         need_tokens = _tokens(need) if isinstance(need, str) else set()
         candidates = _fixture_candidates()
         if require_live:
-            candidates = [item for item in candidates if item.status == "live"]
+            candidates = [item for item in candidates if item.status == _LIVE_STATUS]
 
         def rank(candidate: WellknownCandidate) -> tuple[int, float, float, str]:
             score = _keyword_score(candidate, need_tokens)
@@ -367,47 +620,128 @@ class WellknownClient:
         return sorted(candidates, key=rank)[:limit]
 
     def get_candidate(self, agent_id: str) -> WellknownCandidate | None:
-        """Fetch one agent record by id, falling back to the fixture when live data is unavailable."""
+        """Fetch one agent status record, or fail closed when live evidence is missing."""
 
         target = self._validate_agent_id(agent_id)
-        if self._can_call_live():
-            try:
-                response = self._request("GET", f"{self.base_url}/agents/{target}/status")
-                response.raise_for_status()
-                candidate = _map_candidate(_extract_single(response.json()))
-                if candidate is not None:
+        if self.offline:
+            self._record_fixture()
+            for candidate in _fixture_candidates():
+                if candidate.id == target:
                     return candidate
-            except Exception:
-                pass
-        for candidate in _fixture_candidates():
-            if candidate.id == target:
-                return candidate
-        return None
+            return None
+        if not self._can_call_live():
+            self._record(
+                "unavailable",
+                self.last_reason or self._config_reason or "wellknown live client is not configured",
+            )
+            raise self._unavailable_error("status lookup")
+        try:
+            response = self._request("GET", f"{self.base_url}/agents/{target}/status")
+            if response.status_code == 404:
+                self._record("live", "agent not found")
+                return None
+            response.raise_for_status()
+            candidate = _map_candidate(_extract_single(response.json()))
+            if candidate is None:
+                raise ValueError("missing agent record")
+            if target not in {candidate.id, candidate.handle}:
+                raise ValueError("wellknown status id mismatch")
+            self._record("live")
+            return candidate
+        except Exception as exc:
+            reason = self._record_failure("status lookup", exc)
+            raise IntelUnavailable(f"wellknown status unavailable: {reason}") from exc
 
     def get_history(self, agent_id: str) -> list[str]:
-        """Return drift and ownership history events for one agent."""
+        """Return drift and ownership history events, or fail closed when live evidence is missing."""
 
         target = self._validate_agent_id(agent_id)
-        if self._can_call_live():
-            try:
-                response = self._request("GET", f"{self.base_url}/agents/{target}/history")
-                response.raise_for_status()
-                return _map_history(response.json())
-            except Exception:
-                pass
-        for candidate in _fixture_candidates():
-            if candidate.id == target:
-                return list(candidate.history_events)
-        return []
+        if self.offline:
+            self._record_fixture()
+            for candidate in _fixture_candidates():
+                if candidate.id == target:
+                    return list(candidate.history_events)
+            return []
+        if not self._can_call_live():
+            self._record(
+                "unavailable",
+                self.last_reason or self._config_reason or "wellknown live client is not configured",
+            )
+            raise self._unavailable_error("history lookup")
+        try:
+            response = self._request("GET", f"{self.base_url}/agents/{target}/history")
+            if response.status_code == 404:
+                self._record("live", "agent not found")
+                return []
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, list):
+                events = _map_history(payload)
+                if payload and not events:
+                    raise ValueError("wellknown history events could not be mapped")
+            elif isinstance(payload, dict):
+                envelope_ids = {
+                    value
+                    for value in (
+                        _as_str(payload.get("id")),
+                        _as_str(payload.get("handle")),
+                    )
+                    if value is not None
+                }
+                if envelope_ids and target not in envelope_ids:
+                    raise ValueError("wellknown history id mismatch")
+                containers = [
+                    key
+                    for key in (*_HISTORY_EVENT_KEYS, *_HISTORY_KIND_KEYS)
+                    if key in payload
+                ]
+                if not containers:
+                    raise ValueError("unexpected wellknown history shape")
+                for key in containers:
+                    if not isinstance(payload[key], list):
+                        raise ValueError("unexpected wellknown history shape")
+                events = _map_history(payload)
+                if not events and any(payload[key] for key in containers):
+                    raise ValueError("wellknown history events could not be mapped")
+            else:
+                raise ValueError("unexpected wellknown history shape")
+            self._record("live")
+            return events
+        except Exception as exc:
+            reason = self._record_failure("history lookup", exc)
+            raise IntelUnavailable(f"wellknown history unavailable: {reason}") from exc
 
     def submit_receipt(self, receipt: dict[str, Any]) -> str | None:
         """Submit a signed receipt; returns the Wellknown receipt id or None when unavailable."""
 
+        if self.offline:
+            self._record_fixture()
+            return None
         if not self._can_call_live():
+            self._record(
+                "unavailable",
+                self.last_reason or self._config_reason or "wellknown live client is not configured",
+            )
             return None
         try:
             response = self._request("POST", f"{self.base_url}/receipts", body=receipt)
             response.raise_for_status()
-            return _extract_receipt_id(response.json())
-        except Exception:
+            receipt_id = _extract_receipt_id(response.json())
+            self._record("live")
+            return receipt_id
+        except Exception as exc:
+            self._record_failure("receipt submission", exc)
             return None
+
+    def close(self) -> None:
+        if self._owns_egress and self._egress is not None:
+            self._egress.close()
+            self._egress = None
+            self._owns_egress = False
+            self._live_enabled = False
+
+    def __enter__(self) -> "WellknownClient":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()

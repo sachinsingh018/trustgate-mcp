@@ -33,28 +33,39 @@ _METADATA_IPS = frozenset({"169.254.169.254", "fd00:ec2::254", "100.100.100.200"
 _IPV4_NETWORKS = tuple(
     ipaddress.IPv4Network(value)
     for value in (
+        "0.0.0.0/8",
         "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
+        "100.64.0.0/10",
         "127.0.0.0/8",
         "169.254.0.0/16",
-        "0.0.0.0/8",
-        "100.64.0.0/10",
+        "172.16.0.0/12",
+        "192.0.0.0/24",
+        "192.168.0.0/16",
+        "198.18.0.0/15",
         "224.0.0.0/4",
-        "255.255.255.255/32",
+        "240.0.0.0/4",
     )
 )
 
 _IPV6_NETWORKS = tuple(
     ipaddress.IPv6Network(value)
     for value in (
+        "::/96",
         "::1/128",
-        "::/128",
+        "100::/64",
+        "2001::/32",
+        "2002::/16",
+        "64:ff9b::/96",
+        "64:ff9b:1::/48",
         "fe80::/10",
         "fc00::/7",
         "ff00::/8",
     )
 )
+
+# IPv6 transition ranges that carry an IPv4 destination inside the literal.
+_SIX_TO_FOUR = ipaddress.IPv6Network("2002::/16")
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 
 _URL_PATTERN = re.compile(r"(?:https?|wss?)://[^\s<>\"'`)]+", re.IGNORECASE)
 
@@ -150,6 +161,16 @@ def parse_literal_ip(host: str) -> str | None:
         return _numeric_ipv4(value)
 
 
+def _embedded_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """Return the IPv4 destination tunneled or translated inside an IPv6 literal."""
+
+    if address in _SIX_TO_FOUR:
+        return ipaddress.IPv4Address(address.packed[2:6])
+    if address in _NAT64:
+        return ipaddress.IPv4Address(address.packed[12:16])
+    return None
+
+
 def classify_ip(ip: str) -> str | None:
     """Classify an IP literal against the explicit blocked networks."""
 
@@ -157,8 +178,13 @@ def classify_ip(ip: str) -> str | None:
     if literal is None:
         return None
     address = ipaddress.ip_address(literal)
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        else:
+            embedded = _embedded_ipv4(address)
+            if embedded is not None and classify_ip(str(embedded)) == RULE_METADATA:
+                return RULE_METADATA
     if address.compressed in _METADATA_IPS or str(address) in _METADATA_IPS:
         return RULE_METADATA
     if isinstance(address, ipaddress.IPv4Address):
@@ -241,6 +267,8 @@ def system_resolver(host: str) -> list[str]:
 def pin_url(url: str, resolver: Resolver = system_resolver) -> PinnedTarget:
     """Resolve ``url`` once, reject blocked targets, and pin the first safe IP."""
 
+    if not isinstance(url, str) or not url.strip():
+        raise SSRFBlocked(RULE_PRIVATE, "url is required")
     try:
         parsed = urlsplit(url)
         scheme = parsed.scheme.lower()

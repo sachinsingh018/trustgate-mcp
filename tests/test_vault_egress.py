@@ -171,6 +171,60 @@ def test_request_goes_to_pinned_ip_with_original_host_and_sni() -> None:
     assert request.headers["x-trace"] == "trace-1"
 
 
+def test_idn_destination_uses_ascii_host_and_sni() -> None:
+    recorder = _Recorder()
+    vault = SecretVault({"SVC_KEY": _SECRET_VALUE})
+    vault.register("svc", env_var="SVC_KEY", allowed_origins=["https://b\u00fccher.example"])
+    with EgressProxy(
+        vault,
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(recorder),
+    ) as proxy:
+        response = proxy.request(
+            "GET", "https://b\u00fccher.example/v1/x", secret_name="svc"
+        )
+
+    assert response.status_code == 200
+    request = recorder.requests[0]
+    assert request.url.host == PUBLIC_IP
+    assert request.headers["host"] == "xn--bcher-kva.example"
+    assert request.headers["authorization"] == f"Bearer {_SECRET_VALUE}"
+    assert request.extensions.get("sni_hostname") == "xn--bcher-kva.example"
+
+
+def test_set_cookie_is_not_replayed_across_hosts_on_same_ip() -> None:
+    recorder = _Recorder(
+        lambda request: httpx.Response(
+            200,
+            headers={"set-cookie": "tg_session=leaked; Path=/"},
+            json={"ok": True},
+        )
+    )
+    vault = SecretVault({"SVC_KEY": _SECRET_VALUE})
+    vault.register(
+        "svc",
+        env_var="SVC_KEY",
+        allowed_origins=["https://alpha.example.com", "https://beta.example.com"],
+    )
+    with EgressProxy(
+        vault,
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(recorder),
+    ) as proxy:
+        proxy.request("GET", "https://alpha.example.com/x", secret_name="svc")
+        proxy.request("GET", "https://beta.example.com/y", secret_name="svc")
+
+    first, second = recorder.requests
+    assert first.url.host == PUBLIC_IP
+    assert second.url.host == PUBLIC_IP
+    assert first.headers["host"] == "alpha.example.com"
+    assert second.headers["host"] == "beta.example.com"
+    assert "cookie" not in first.headers
+    assert "cookie" not in second.headers
+    assert first.headers["authorization"] == f"Bearer {_SECRET_VALUE}"
+    assert second.headers["authorization"] == f"Bearer {_SECRET_VALUE}"
+
+
 def test_vault_headers_are_attached_host_side() -> None:
     recorder = _Recorder()
     with EgressProxy(
@@ -200,6 +254,80 @@ def test_caller_supplied_credentials_are_rejected(header_name: str) -> None:
                 "https://api.example.com/x",
                 headers={header_name: "Bearer caller-secret"},
             )
+
+    assert recorder.requests == []
+
+
+@pytest.mark.parametrize(
+    "header_name",
+    [
+        "Host",
+        "Content-Length",
+        "Transfer-Encoding",
+        "Connection",
+        "Proxy-Authorization",
+        "Content-Type",
+        "X-Auth-Token",
+    ],
+)
+def test_egress_owned_headers_are_rejected(header_name: str) -> None:
+    recorder = _Recorder()
+    with EgressProxy(
+        _make_vault(_SECRET_VALUE),
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(recorder),
+    ) as proxy:
+        with pytest.raises(EgressError):
+            proxy.request(
+                "GET",
+                "https://api.example.com/x",
+                headers={header_name: "attacker"},
+            )
+
+    assert recorder.requests == []
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param({"X-Trace": "trace\r\nX-Injected: 1"}, id="crlf-value"),
+        pytest.param({"X-Trace": "trace\nX-Injected: 1"}, id="lf-value"),
+        pytest.param({"X-Trace": "trace\x00"}, id="nul-value"),
+        pytest.param({"X-Trace\r\nX-Injected": "trace"}, id="crlf-name"),
+        pytest.param({" Bad-Name": "trace"}, id="space-name"),
+        pytest.param({"X-Trace": "caf\u00e9"}, id="non-ascii-value"),
+    ],
+)
+def test_caller_header_injection_is_rejected(headers: dict[str, str]) -> None:
+    recorder = _Recorder()
+    with EgressProxy(
+        _make_vault(_SECRET_VALUE),
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(recorder),
+    ) as proxy:
+        with pytest.raises(EgressError):
+            proxy.request("GET", "https://api.example.com/x", headers=headers)
+
+    assert recorder.requests == []
+
+
+@pytest.mark.parametrize(
+    ("method", "url"),
+    [
+        pytest.param("GET\r\nX-Injected: 1", "https://api.example.com/x", id="method"),
+        pytest.param("GET", "", id="blank-url"),
+        pytest.param("GET", "   ", id="space-url"),
+    ],
+)
+def test_invalid_request_line_inputs_are_rejected(method: str, url: str) -> None:
+    recorder = _Recorder()
+    with EgressProxy(
+        _make_vault(_SECRET_VALUE),
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(recorder),
+    ) as proxy:
+        with pytest.raises(EgressError):
+            proxy.request(method, url)
 
     assert recorder.requests == []
 
@@ -547,3 +675,108 @@ def test_from_env_skips_secret_with_invalid_origin(monkeypatch: pytest.MonkeyPat
 
     assert vault.has("wellknown") is False
     assert "wellknown" not in vault.names()
+
+
+@pytest.mark.parametrize(
+    "header_name", ["Authorization\r\nX-Injected", "Host: x", "Bad Header", ""]
+)
+def test_register_rejects_unsafe_header_names(header_name: str) -> None:
+    vault = SecretVault({"SVC_KEY": _SECRET_VALUE})
+
+    with pytest.raises(ValueError):
+        vault.register(
+            "svc",
+            env_var="SVC_KEY",
+            header_name=header_name,
+            allowed_origins=[ORIGIN],
+        )
+
+    assert vault.names() == []
+
+
+@pytest.mark.parametrize("scheme", ["Bearer\r\nX-Injected", "Bearer Token", "Bearer:x"])
+def test_register_rejects_unsafe_auth_schemes(scheme: str) -> None:
+    vault = SecretVault({"SVC_KEY": _SECRET_VALUE})
+
+    with pytest.raises(ValueError):
+        vault.register("svc", env_var="SVC_KEY", scheme=scheme, allowed_origins=[ORIGIN])
+
+    assert vault.names() == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["value\r\nX-Injected: 1", "value\nX-Injected: 1", "value\x00trailing"],
+)
+def test_register_rejects_control_characters_in_secret_values(value: str) -> None:
+    vault = SecretVault({"SVC_KEY": value})
+
+    with pytest.raises(ValueError):
+        vault.register("svc", env_var="SVC_KEY", allowed_origins=[ORIGIN])
+
+    assert vault.names() == []
+    assert vault.secret_values() == set()
+
+
+def test_host_only_secrets_are_redacted_but_never_injectable() -> None:
+    admin_token = "admin-" + "9f8e7d6c5b4a"
+    signing_key = "signing-" + "112233445566"
+    vault = SecretVault(
+        {
+            "SVC_KEY": _SECRET_VALUE,
+            "TRUSTGATE_ADMIN_TOKEN": admin_token,
+            "TRUSTGATE_ED25519_PRIVATE_KEY_B64": signing_key,
+        }
+    )
+    vault.register("svc", env_var="SVC_KEY", allowed_origins=[ORIGIN])
+    vault.register_host_only("admin_token", env_var="TRUSTGATE_ADMIN_TOKEN")
+    vault.register_host_only("receipt_signing_key", env_var="TRUSTGATE_ED25519_PRIVATE_KEY_B64")
+
+    assert {_SECRET_VALUE, admin_token, signing_key} == vault.secret_values()
+    assert vault.has("admin_token") is False
+    assert "admin_token" not in vault.names()
+    with pytest.raises(KeyError):
+        vault.proxy_headers("admin_token", f"{ORIGIN}/x")
+    for leaked in (admin_token, signing_key):
+        assert leaked not in repr(vault)
+    redacted = vault.redact(f"token={admin_token} key={signing_key} svc={_SECRET_VALUE}")
+    for leaked in (admin_token, signing_key, _SECRET_VALUE):
+        assert leaked not in redacted
+
+    recorder = _Recorder()
+    with EgressProxy(
+        vault,
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(recorder),
+    ) as proxy:
+        with pytest.raises(EgressError):
+            proxy.request("GET", f"{ORIGIN}/x", secret_name="admin_token")
+
+    assert recorder.requests == []
+
+
+def test_register_host_only_ignores_blank_values() -> None:
+    vault = SecretVault({"TRUSTGATE_ADMIN_TOKEN": "   "})
+
+    vault.register_host_only("admin_token", env_var="TRUSTGATE_ADMIN_TOKEN")
+
+    assert vault.secret_values() == set()
+
+
+def test_from_env_tracks_host_only_secrets_for_redaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    admin_token = "admin-" + "0a1b2c3d4e5f"
+    signing_key = "signing-" + "f0e1d2c3b4a5"
+    monkeypatch.setenv("TRUSTGATE_ADMIN_TOKEN", admin_token)
+    monkeypatch.setenv("TRUSTGATE_ED25519_PRIVATE_KEY_B64", signing_key)
+
+    vault = SecretVault.from_env()
+
+    values = vault.secret_values()
+    assert admin_token in values
+    assert signing_key in values
+    assert vault.has("admin_token") is False
+    assert vault.has("receipt_signing_key") is False
+    text = f"Authorization: Bearer {admin_token}"
+    assert admin_token not in vault.redact(text)

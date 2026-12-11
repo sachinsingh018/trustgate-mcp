@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from core.config import PROJECT_ROOT, get_settings
+from core.config import PROJECT_ROOT, get_settings, load_host_environment
 from core.firewall import Firewall
 from core.models import Decision, InspectionInput, StrictModel, ThreatIntelFacts, ToolSchema, WellknownFacts
 from evals.metrics import CaseResult, EvalReport, compute_report
@@ -252,6 +252,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    load_host_environment()
     report, _results = run_eval(args.dataset, sandbox_backend=args.sandbox_backend)
     if args.as_json:
         print(report.model_dump_json(indent=2))

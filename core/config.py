@@ -11,7 +11,9 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 VERSION = "0.1.0"
 
-load_dotenv(PROJECT_ROOT / ".env", override=False)
+def load_host_environment() -> None:
+    """Load deployment defaults at host startup, never on a sandbox module import."""
+    load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 
 def _env(name: str, default: str = "") -> str:

@@ -16,7 +16,6 @@ from intel.kev import KevCatalog
 from intel.osv import OsvClient
 from intel.shodan import ShodanInternetDB, ShodanResult
 from intel.virustotal import VirusTotalClient
-from intel.wellknown import WellknownClient
 
 
 def _fake_key(prefix: str = "wk_live_") -> str:
@@ -35,213 +34,22 @@ def _no_call_handler(calls: list[httpx.Request]) -> object:
     return handler
 
 
-# Wellknown
-
-def test_wellknown_live_resolve_sends_require_live_and_bearer(monkeypatch):
-    _go_online(monkeypatch)
-    key = _fake_key()
-    captured: dict[str, object] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured["method"] = request.method
-        captured["url"] = str(request.url)
-        captured["auth"] = request.headers.get("authorization")
-        captured["body"] = json.loads(request.content)
-        return httpx.Response(
-            200,
-            request=request,
-            json={
-                "results": [
-                    {"id": "alpha", "status": "live", "reliability30d": 0.70, "p50LatencyMs": 100},
-                    {"id": "beta", "status": "dead", "reliability30d": 0.99},
-                    {"id": "gamma", "status": "live", "reliability30d": 0.80, "p50LatencyMs": 200},
-                ]
-            },
-        )
-
-    client = WellknownClient(
-        base_url="https://wellknown.test/api/v1",
-        api_key=key,
-        transport=httpx.MockTransport(handler),
-    )
-    results = client.resolve("summarize filings")
-
-    assert client.last_source == "live"
-    assert captured == {
-        "method": "POST",
-        "url": "https://wellknown.test/api/v1/resolve",
-        "auth": f"Bearer {key}",
-        "body": {"need": "summarize filings", "limit": 5, "requireLive": True},
-    }
-    assert [item.id for item in results] == ["gamma", "alpha"]
-    assert all(item.status == "live" for item in results)
-
-
-def test_wellknown_live_resolve_without_require_live_keeps_dead_servers(monkeypatch):
-    _go_online(monkeypatch)
-    bodies: list[dict[str, object]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        bodies.append(json.loads(request.content))
-        return httpx.Response(
-            200,
-            request=request,
-            json={
-                "results": [
-                    {"id": "alpha", "status": "live", "reliability30d": 0.70},
-                    {"id": "beta", "status": "dead", "reliability30d": 0.99},
-                    {"id": "gamma", "status": "live", "reliability30d": 0.80},
-                ]
-            },
-        )
-
-    client = WellknownClient(
-        base_url="https://wellknown.test/api/v1",
-        api_key=_fake_key(),
-        transport=httpx.MockTransport(handler),
-    )
-    results = client.resolve("summarize filings", require_live=False)
-
-    assert [item.id for item in results] == ["beta", "gamma", "alpha"]
-    assert bodies[0]["requireLive"] is False
-
-
-def test_wellknown_falls_back_to_fixture_on_network_error(monkeypatch):
-    _go_online(monkeypatch)
-    calls: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        raise httpx.ConnectError("connection refused", request=request)
-
-    client = WellknownClient(
-        base_url="https://wellknown.test/api/v1",
-        api_key=_fake_key(),
-        transport=httpx.MockTransport(handler),
-    )
-    results = client.resolve("weather alerts")
-
-    assert len(calls) == 1
-    assert client.last_source == "fixture"
-    assert results
-    assert results[0].id == "nws-weather-alerts"
-    assert all(item.status == "live" for item in results)
-
-
-def test_wellknown_falls_back_to_fixture_on_http_500(monkeypatch):
-    _go_online(monkeypatch)
-    calls: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(500, request=request, json={"error": "internal"})
-
-    client = WellknownClient(
-        base_url="https://wellknown.test/api/v1",
-        api_key=_fake_key(),
-        transport=httpx.MockTransport(handler),
-    )
-    results = client.resolve("weather alerts")
-
-    assert len(calls) == 1
-    assert client.last_source == "fixture"
-    assert results
-    assert all(item.status == "live" for item in results)
-
-
-def test_wellknown_falls_back_to_fixture_on_malformed_json(monkeypatch):
-    _go_online(monkeypatch)
-    calls: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(200, request=request, content=b"<html>not json</html>")
-
-    client = WellknownClient(
-        base_url="https://wellknown.test/api/v1",
-        api_key=_fake_key(),
-        transport=httpx.MockTransport(handler),
-    )
-    results = client.resolve("weather alerts")
-
-    assert len(calls) == 1
-    assert client.last_source == "fixture"
-    assert results
-    assert all(item.status == "live" for item in results)
-
-
-def test_wellknown_offline_uses_fixture_without_network():
-    calls: list[httpx.Request] = []
-    client = WellknownClient(
-        base_url="https://wellknown.test/api/v1",
-        api_key=_fake_key(),
-        transport=httpx.MockTransport(_no_call_handler(calls)),
-        offline=True,
-    )
-    results = client.resolve("weather alerts")
-
-    assert calls == []
-    assert client.last_source == "fixture"
-    assert results
-    assert all(item.status == "live" for item in results)
-
-
-def test_wellknown_fixture_require_live_filters_dead_servers():
-    client = WellknownClient(api_key=_fake_key())
-
-    live_only = client.resolve("market data feed", limit=20)
-    assert all(item.status == "live" for item in live_only)
-    assert "legacy-market-data-feed" not in [item.id for item in live_only]
-
-    with_dead = client.resolve("market data feed", limit=20, require_live=False)
-    assert "legacy-market-data-feed" in [item.id for item in with_dead]
-
-
-def test_wellknown_fixture_ranking_by_reliability():
-    client = WellknownClient(api_key=_fake_key())
-    results = client.resolve("zzz-no-match", limit=20, require_live=False)
-
-    assert len(results) == 13
-    reliabilities = [item.reliability_30d for item in results]
-    assert reliabilities == sorted(reliabilities, reverse=True)
-    assert results[0].id == "sec-filing-analyzer"
-    assert results[-1].id == "legacy-market-data-feed"
-
-
-@pytest.mark.parametrize("bad_id", ["../x", "a/b", "bad id"])
-def test_wellknown_invalid_agent_id_raises(bad_id):
-    client = WellknownClient(offline=True)
-    with pytest.raises(ValueError):
-        client.get_candidate(bad_id)
-    with pytest.raises(ValueError):
-        client.get_history(bad_id)
-
-
-def test_wellknown_submit_receipt_returns_none_offline():
-    calls: list[httpx.Request] = []
-    client = WellknownClient(
-        base_url="https://wellknown.test/api/v1",
-        api_key=_fake_key(),
-        transport=httpx.MockTransport(_no_call_handler(calls)),
-        offline=True,
-    )
-    assert client.submit_receipt({"id": "receipt-1"}) is None
-    assert calls == []
-
-
-def test_wellknown_submit_receipt_returns_none_without_key(monkeypatch):
-    _go_online(monkeypatch)
-    calls: list[httpx.Request] = []
-    client = WellknownClient(
-        base_url="https://wellknown.test/api/v1",
-        api_key="",
-        transport=httpx.MockTransport(_no_call_handler(calls)),
-    )
-    assert client.submit_receipt({"id": "receipt-1"}) is None
-    assert calls == []
-
-
 # OSV
+
+
+@pytest.fixture(autouse=True)
+def _public_feed_dns(monkeypatch):
+    monkeypatch.setattr("intel.public_feed.system_resolver", lambda host: ["93.184.216.34"])
+
+
+def test_public_feed_rejects_blocked_dns_before_transport(monkeypatch):
+    monkeypatch.setattr("intel.public_feed.system_resolver", lambda host: ["127.0.0.1"])
+    calls = []
+    client = OsvClient(transport=httpx.MockTransport(_no_call_handler(calls)))
+    with pytest.raises(IntelUnavailable):
+        client.query("PyPI", "django", "4.2")
+    assert calls == []
+
 
 def test_osv_request_body_maps_pypi_ecosystem():
     captured: dict[str, object] = {}
@@ -249,6 +57,7 @@ def test_osv_request_body_maps_pypi_ecosystem():
     def handler(request: httpx.Request) -> httpx.Response:
         captured["method"] = request.method
         captured["url"] = str(request.url)
+        captured["host"] = request.headers["host"]
         captured["body"] = json.loads(request.content)
         return httpx.Response(200, request=request, json={"vulns": []})
 
@@ -257,7 +66,8 @@ def test_osv_request_body_maps_pypi_ecosystem():
 
     assert captured == {
         "method": "POST",
-        "url": "https://api.osv.dev/v1/query",
+        "url": "https://93.184.216.34/v1/query",
+        "host": "api.osv.dev",
         "body": {"package": {"name": "django", "ecosystem": "PyPI"}, "version": "4.2.0"},
     }
 
@@ -393,7 +203,8 @@ def test_kev_network_success_writes_cache(monkeypatch, tmp_path):
 
 def test_shodan_404_returns_empty_result():
     def handler(request: httpx.Request) -> httpx.Response:
-        assert str(request.url) == "https://internetdb.shodan.io/93.184.216.34"
+        assert request.headers["host"] == "internetdb.shodan.io"
+        assert str(request.url) == "https://93.184.216.34/93.184.216.34"
         return httpx.Response(404, request=request, json={"detail": "no information available"})
 
     result = ShodanInternetDB(transport=httpx.MockTransport(handler)).lookup("93.184.216.34")

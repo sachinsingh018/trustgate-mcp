@@ -15,6 +15,14 @@ REDACTED = "[REDACTED]"
 DEFAULT_HTTPS_PORT = 443
 ORIGIN_OVERRIDE_ENV_PREFIX = "TRUSTGATE_SECRET_ORIGINS_"
 
+# RFC 7230 token characters, used for header names and auth scheme names.
+_HTTP_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_UNSAFE_VALUE_CHARS = ("\r", "\n", "\x00")
+HOST_ONLY_SECRETS = (
+    ("admin_token", "TRUSTGATE_ADMIN_TOKEN"),
+    ("receipt_signing_key", "TRUSTGATE_ED25519_PRIVATE_KEY_B64"),
+)
+
 
 class SecretBindingError(PermissionError):
     """Raised when a credential is requested for a destination outside its bound origins."""
@@ -108,6 +116,7 @@ class SecretVault:
         self._env: dict[str, str] = dict(os.environ if env is None else env)
         self._specs: dict[str, _SecretSpec] = {}
         self._values: dict[str, str] = {}
+        self._host_only: dict[str, str] = {}
         self._canaries: dict[str, str] = {}
         self._issued_canaries: list[str] = []
 
@@ -125,6 +134,10 @@ class SecretVault:
             raise ValueError("secret name is required")
         if not env_var:
             raise ValueError("env_var is required")
+        if not isinstance(header_name, str) or not _HTTP_TOKEN.fullmatch(header_name):
+            raise ValueError("header_name must be a valid HTTP header name")
+        if scheme and (not isinstance(scheme, str) or not _HTTP_TOKEN.fullmatch(scheme)):
+            raise ValueError("scheme must be a valid auth scheme token")
         if isinstance(allowed_origins, str):
             raise TypeError("allowed_origins must be an iterable of origins, not a string")
         origins = frozenset(normalize_origin(origin) for origin in allowed_origins)
@@ -132,6 +145,8 @@ class SecretVault:
             raise ValueError("allowed_origins must be non-empty")
         raw = self._env.get(env_var, "")
         value = raw if isinstance(raw, str) else str(raw)
+        if any(char in value for char in _UNSAFE_VALUE_CHARS):
+            raise ValueError(f"secret {name} contains control characters")
         self._specs[name] = _SecretSpec(
             name=name,
             env_var=env_var,
@@ -143,6 +158,24 @@ class SecretVault:
             self._values[name] = value
         else:
             self._values.pop(name, None)
+
+    def register_host_only(self, name: str, *, env_var: str) -> None:
+        """Track a host-only secret so it is redacted and output scanned.
+
+        Host-only secrets have no header spec, so they can never be attached to
+        an outbound request; they only join ``secret_values`` and ``redact``.
+        """
+
+        if not name:
+            raise ValueError("secret name is required")
+        if not env_var:
+            raise ValueError("env_var is required")
+        raw = self._env.get(env_var, "")
+        value = (raw if isinstance(raw, str) else str(raw)).strip()
+        if value:
+            self._host_only[name] = value
+        else:
+            self._host_only.pop(name, None)
 
     @classmethod
     def from_env(cls) -> "SecretVault":
@@ -193,6 +226,8 @@ class SecretVault:
                 )
             except (TypeError, ValueError):
                 continue
+        for name, env_var in HOST_ONLY_SECRETS:
+            vault.register_host_only(name, env_var=env_var)
         return vault
 
     def names(self) -> list[str]:
@@ -236,7 +271,9 @@ class SecretVault:
         return {spec.header_name: header_value}
 
     def secret_values(self) -> set[str]:
-        return set(self._values.values())
+        """Every secret value that must be redacted and scanned for leaks."""
+
+        return set(self._values.values()) | set(self._host_only.values())
 
     def new_canary(self, session_id: str) -> str:
         """Issue a tripwire canary token and remember it for the session."""

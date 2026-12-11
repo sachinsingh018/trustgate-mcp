@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
@@ -12,7 +14,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from api.auth import require_admin
 from api.ratelimit import SlidingWindowLimiter, rate_limit
 from core.audit import AuditEntry
-from core.config import VERSION
+from core.config import VERSION, load_host_environment
 from core.models import StrictModel
 from core.queue import QueueCase
 from core.receipts import ReceiptRecord
@@ -30,6 +32,7 @@ from core.schemas import (
     ResolveResponse,
 )
 from evals.metrics import EvalReport
+from intel.errors import IntelUnavailable
 
 if TYPE_CHECKING:
     from core.gateway import TrustGate
@@ -123,12 +126,22 @@ class BodySizeLimitMiddleware:
 
 def create_app(gateway: TrustGate | None = None) -> FastAPI:
     """Build the API app around `gateway` (constructing the default when omitted)."""
+    owns_gateway = gateway is None
     if gateway is None:
+        load_host_environment()
         from core.gateway import TrustGate as _TrustGate
 
         gateway = _TrustGate()
 
-    app = FastAPI(title="TrustGate MCP Control Tower API", version=VERSION)
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if owns_gateway:
+                gateway.close()
+
+    app = FastAPI(title="TrustGate MCP Control Tower API", version=VERSION, lifespan=lifespan)
     app.state.gateway = gateway
     app.state.rate_limiter = SlidingWindowLimiter()
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)
@@ -141,9 +154,12 @@ def create_app(gateway: TrustGate | None = None) -> FastAPI:
     def health() -> HealthResponse:
         return gateway.health()
 
-    @app.post("/api/v1/resolve", response_model=ResolveResponse)
+    @app.post("/api/v1/resolve", response_model=ResolveResponse, responses={503: {"description": "Discovery unavailable"}})
     def resolve(payload: ResolveRequest) -> ResolveResponse:
-        return gateway.resolve(payload)
+        try:
+            return gateway.resolve(payload)
+        except IntelUnavailable as exc:
+            raise HTTPException(status_code=503, detail="live discovery unavailable") from exc
 
     @app.post("/api/v1/execute", response_model=ExecuteResponse)
     def execute(payload: ExecuteRequest) -> ExecuteResponse:
@@ -222,8 +238,11 @@ def create_app(gateway: TrustGate | None = None) -> FastAPI:
         backend = payload.sandbox_backend if payload is not None else None
         return gateway.run_evals(backend)
 
-    @app.get("/api/v1/evals/latest", response_model=EvalReport)
+    @app.get("/api/v1/evals/latest", response_model=EvalReport, responses={404: {"description": "No report available"}})
     def latest_eval() -> EvalReport:
-        return gateway.latest_eval()
+        report = gateway.latest_eval()
+        if report is None:
+            raise HTTPException(status_code=404, detail="no eval report available")
+        return report
 
     return app

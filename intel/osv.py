@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from core.models import OsvCve
+from intel import public_feed
 from intel.errors import IntelUnavailable
 
 _API_URL = "https://api.osv.dev/v1/query"
@@ -149,8 +150,9 @@ class OsvClient:
             "version": version,
         }
         try:
-            with httpx.Client(transport=self._transport, timeout=self._timeout) as client:
-                response = client.post(_API_URL, json=payload)
+            response = public_feed.request(
+                "POST", _API_URL, json=payload, transport=self._transport, timeout=self._timeout
+            )
             response.raise_for_status()
             data = response.json()
         except Exception as exc:
