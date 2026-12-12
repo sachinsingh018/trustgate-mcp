@@ -8,6 +8,10 @@ import type { PollState, Tone } from "./ui";
 import DirectionLogDrawer from "./DirectionLogDrawer";
 
 type HealthProps = { health: PollState<HealthResponse> };
+// Keep in step with the README "Results" section; both come from one `pytest -q` run.
+const PYTEST_PASSING = 1101;
+// Wellknown live MCP record count at our Dec 12 read-only scan (README "Real-world Wellknown scan").
+const WELLKNOWN_LIVE_MCP_RECORDS = 40244;
 const PILL =
   "tg-press inline-flex min-h-9 items-center gap-2 rounded-full border px-3.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal";
 
@@ -122,8 +126,16 @@ function HealthPopover({ health }: HealthProps) {
           hint="Attacks wrongly allowed through"
           tone={g?.falseClearanceRate === 0 ? "safe" : undefined}
         />
-        <StatRow label="Automated tests" value="1,050" hint="pytest suite, Dec 12 snapshot" />
-        <StatRow label="Wellknown verified owners" value="0.41%" hint="500 of 120,770 MCP records" />
+        <StatRow
+          label="Automated tests"
+          value={PYTEST_PASSING.toLocaleString("en-US")}
+          hint="pytest suite, Dec 12 snapshot"
+        />
+        <StatRow
+          label="Live MCP records in Wellknown"
+          value={WELLKNOWN_LIVE_MCP_RECORDS.toLocaleString("en-US")}
+          hint="Dec 12 count; our scan read a 1,700 record sample"
+        />
       </div>
     </Popover>
   );
