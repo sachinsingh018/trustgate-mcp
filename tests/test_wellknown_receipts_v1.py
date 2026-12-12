@@ -220,3 +220,31 @@ def test_remote_verify_is_strict_and_fails_closed(
 def test_remote_verify_offline_returns_false() -> None:
     _record, envelope = _signed(ReceiptSigner())
     assert WellknownClient(offline=True).verify_receipt_remote(envelope) is False
+
+
+def test_gateway_names_trustgate_as_provider_of_the_firewall_receipt(tmp_path, monkeypatch) -> None:
+    """Regression: the guarded server (e.g. evil-mcp) has no Wellknown record, so naming it as
+    provider got every live receipt rejected with 422 unknown_provider."""
+    import dataclasses
+
+    from core.gateway import TrustGate
+    from core.schemas import ExecuteRequest
+    from evil_mcp.modes import ModeState
+
+    gw = TrustGate(data_dir=tmp_path, offline=True, admin_token="t" * 24, mode_state=ModeState("clean"))
+    try:
+        gw.settings = dataclasses.replace(gw.settings, wellknown_agent_id="ag_trustgate1")
+        gw.offline = False
+        sent: list[dict] = []
+        monkeypatch.setattr(gw.wellknown, "submit_receipt", lambda env: sent.append(env) or "rc_1")
+        resp = gw.execute(
+            ExecuteRequest(server_id="evil-mcp", tool_name="fetch_record", arguments={"id": "42"}, session_id="s")
+        )
+        assert resp.decision == "allow"
+        assert len(sent) == 1
+        body = sent[0]["body"]
+        assert body["provider"] == {"agentId": "ag_trustgate1"}
+        assert body["requester"] == {"agentId": "ag_trustgate1"}
+        assert "evil-mcp" in body["task"]["description"]
+    finally:
+        gw.close()

@@ -1186,7 +1186,8 @@ class TrustGate:
                 envelope = self.signer.to_wellknown_v1_envelope(
                     receipt,
                     description=f"TrustGate firewall verdict for {req.tool_name} on {req.server_id}"[:500],
-                    provider_agent_id=req.server_id,
+                    # TrustGate performed the firewall task; guarded servers rarely have Wellknown records.
+                    provider_agent_id=self.settings.wellknown_agent_id,
                     requester_agent_id=self.settings.wellknown_agent_id,
                 )
                 wellknown_id = self.wellknown.submit_receipt(envelope)
