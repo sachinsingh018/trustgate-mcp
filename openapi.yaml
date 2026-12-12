@@ -54,6 +54,25 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ExecuteResponse"
+  /api/v1/agent/run:
+    post:
+      summary: Run the demo host agent (live Command Code tool calling, or a labeled offline replay) through TrustGate's own MCP tools
+      operationId: runDemoAgent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentRunRequest"
+      responses:
+        "200":
+          description: Agent trace with every tool call, TrustGate verdict, and the agent explanation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentRunResponse"
+        "503":
+          description: Live LLM required but COMMANDCODE_API_KEY is not configured or the live model is unavailable
   /api/v1/queue:
     get:
       summary: List pending and resolved four-eyes human review cases
@@ -512,6 +531,93 @@ components:
         total_ms:
           type: number
           minimum: 0
+        llm_checker_ms:
+          type: [number, "null"]
+          minimum: 0
+          description: Tier 2 semantic LLM checker wall time; null when the checker did not run.
+    AgentRunRequest:
+      type: object
+      required: [scenario]
+      properties:
+        scenario:
+          type: string
+          enum: [clean_sec_lookup, evil_rug_pull]
+        prompt:
+          type: [string, "null"]
+          minLength: 2
+          maxLength: 1000
+        require_live:
+          type: boolean
+          default: false
+        session_id:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+          default: agent
+    AgentToolCall:
+      type: object
+      required: [step, tool, arguments, summary, duration_ms]
+      properties:
+        step:
+          type: integer
+          minimum: 1
+          maximum: 4
+        tool:
+          type: string
+          enum: [resolve_safe_tool, execute_sandboxed_tool, verify_receipt]
+        arguments:
+          type: object
+          additionalProperties: true
+        decision:
+          type: [string, "null"]
+          enum: [allow, block, pause_for_review, null]
+        agent_guidance:
+          type: [string, "null"]
+        receipt_id:
+          type: [string, "null"]
+        rule_ids:
+          type: array
+          items:
+            type: string
+        summary:
+          type: string
+          maxLength: 500
+        duration_ms:
+          type: number
+          minimum: 0
+    AgentRunResponse:
+      type: object
+      required: [mode, scenario, prompt, tool_calls, explanation, steps_used, elapsed_ms, stopped_reason]
+      properties:
+        mode:
+          type: string
+          enum: [live, offline_replay]
+        model:
+          type: [string, "null"]
+        scenario:
+          type: string
+          enum: [clean_sec_lookup, evil_rug_pull]
+        prompt:
+          type: string
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentToolCall"
+        final_decision:
+          type: [string, "null"]
+          enum: [allow, block, pause_for_review, null]
+        explanation:
+          type: string
+          maxLength: 2000
+        steps_used:
+          type: integer
+          minimum: 0
+          maximum: 4
+        elapsed_ms:
+          type: number
+          minimum: 0
+        stopped_reason:
+          type: string
+          enum: [completed, step_cap, time_cap, llm_error]
     VaultTrace:
       type: object
       description: What the tool could see of host-proxy credentials. Never contains a raw secret or canary value.

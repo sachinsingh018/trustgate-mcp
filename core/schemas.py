@@ -69,6 +69,7 @@ class StageTimingsMs(StrictModel):
     sandbox_ms: float = Field(ge=0.0)
     receipt_sign_ms: float = Field(ge=0.0)
     total_ms: float = Field(ge=0.0)
+    llm_checker_ms: float | None = Field(default=None, ge=0.0)
 
 
 OriginCheckStatus = Literal["allowed", "refused", "not_requested"]
@@ -94,6 +95,44 @@ class ExecuteResponse(StrictModel):
     agent_guidance: str | None = None
     stage_timings_ms: StageTimingsMs | None = None
     vault_trace: VaultTrace | None = None
+
+
+AgentScenario = Literal["clean_sec_lookup", "evil_rug_pull"]
+AgentMode = Literal["live", "offline_replay"]
+AgentToolName = Literal["resolve_safe_tool", "execute_sandboxed_tool", "verify_receipt"]
+AgentStopReason = Literal["completed", "step_cap", "time_cap", "llm_error"]
+
+
+class AgentRunRequest(StrictModel):
+    scenario: AgentScenario
+    prompt: str | None = Field(default=None, min_length=2, max_length=1000)
+    require_live: bool = False
+    session_id: str = Field(default="agent", pattern=SESSION_PATTERN)
+
+
+class AgentToolCall(StrictModel):
+    step: int = Field(ge=1, le=4)
+    tool: AgentToolName
+    arguments: dict[str, Any]
+    decision: Decision | None = None
+    agent_guidance: str | None = None
+    receipt_id: str | None = None
+    rule_ids: list[str] = Field(default_factory=list)
+    summary: str = Field(max_length=500)
+    duration_ms: float = Field(ge=0.0)
+
+
+class AgentRunResponse(StrictModel):
+    mode: AgentMode
+    model: str | None = None
+    scenario: AgentScenario
+    prompt: str
+    tool_calls: list[AgentToolCall]
+    final_decision: Decision | None = None
+    explanation: str = Field(max_length=2000)
+    steps_used: int = Field(ge=0, le=4)
+    elapsed_ms: float = Field(ge=0.0)
+    stopped_reason: AgentStopReason
 
 
 class QueueDecisionRequest(StrictModel):

@@ -144,6 +144,7 @@ class EgressProxy:
         secret_name: str | None = None,
         json: Any = None,
         headers: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> httpx.Response:
         """Issue one pinned request, attaching the named vault secret host-side."""
         if not isinstance(method, str) or not _HTTP_TOKEN.fullmatch(method):
@@ -198,6 +199,10 @@ class EgressProxy:
         request_headers["Host"] = host_netloc
         extensions = {"sni_hostname": header_host} if scheme == "https" else None
 
+        # An explicit per-request timeout overrides the client default for this
+        # call only; None keeps the configured default untouched.
+        timeout_kwargs: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
+
         response: httpx.Response | None = None
         try:
             request = self._client.build_request(
@@ -206,6 +211,7 @@ class EgressProxy:
                 headers=request_headers,
                 json=json,
                 extensions=extensions,
+                **timeout_kwargs,
             )
             response = self._client.send(
                 request, stream=True, follow_redirects=False

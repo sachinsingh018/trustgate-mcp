@@ -21,6 +21,8 @@ _SANDBOX_TIMEOUT = "Sandbox timed out running {tool} on {server}; paused for hum
 _SANDBOX_ERROR = "Sandbox failed running {tool} on {server}; paused for human four-eyes review, wait for approval."
 _INTEL_UNAVAILABLE = "Threat intel for {server} is unavailable; paused for human four-eyes review, wait for approval."
 _INTERNAL_ERROR = "Internal error checking {tool} on {server}; paused for human four-eyes review, wait for approval."
+_LLM_SEMANTIC_FLAG = "Semantic checker flagged {tool} on {server} as possible prompt injection or social engineering; paused for human four-eyes review, wait for approval."
+_LLM_CHECKER_UNAVAILABLE = "Semantic checker was unavailable for {tool} on {server}; paused for human four-eyes review, wait for approval."
 _SESSION_BUDGET = "Session budget exceeded; {tool} on {server} blocked by TrustGate, do not retry this session."
 _GENERIC_BLOCK = "{tool} on {server} was blocked by TrustGate; do not retry it, tell the user."
 _GENERIC_PAUSE = "{tool} on {server} was paused for human four-eyes review; wait for approval before retrying."
@@ -66,6 +68,8 @@ _PRIORITY: tuple[tuple[frozenset[str], tuple[str, ...], str], ...] = (
     (frozenset({"RULE_SANDBOX_ERROR"}), (), _SANDBOX_ERROR),
     (frozenset({"RULE_INTEL_UNAVAILABLE"}), (), _INTEL_UNAVAILABLE),
     (frozenset({"RULE_INTERNAL_ERROR"}), (), _INTERNAL_ERROR),
+    (frozenset({"RULE_LLM_SEMANTIC_FLAG"}), (), _LLM_SEMANTIC_FLAG),
+    (frozenset({"RULE_LLM_CHECKER_UNAVAILABLE"}), (), _LLM_CHECKER_UNAVAILABLE),
     (frozenset({"RULE_SESSION_BUDGET_EXCEEDED"}), (), _SESSION_BUDGET),
 )
 

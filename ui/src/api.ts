@@ -78,6 +78,45 @@ export interface StageTimingsMs {
   sandbox_ms: number;
   receipt_sign_ms: number;
   total_ms: number;
+  /** Tier 2 semantic LLM checker wall time; null or absent when it did not run. */
+  llm_checker_ms?: number | null;
+}
+
+export type AgentScenario = "clean_sec_lookup" | "evil_rug_pull";
+export type AgentMode = "live" | "offline_replay";
+export type AgentToolName = "resolve_safe_tool" | "execute_sandboxed_tool" | "verify_receipt";
+export type AgentStopReason = "completed" | "step_cap" | "time_cap" | "llm_error";
+
+export interface AgentRunRequest {
+  scenario: AgentScenario;
+  prompt?: string | null;
+  require_live?: boolean;
+  session_id?: string;
+}
+
+export interface AgentToolCall {
+  step: number;
+  tool: AgentToolName;
+  arguments: Record<string, unknown>;
+  decision?: Decision | null;
+  agent_guidance?: string | null;
+  receipt_id?: string | null;
+  rule_ids?: string[];
+  summary: string;
+  duration_ms: number;
+}
+
+export interface AgentRunResponse {
+  mode: AgentMode;
+  model?: string | null;
+  scenario: AgentScenario;
+  prompt: string;
+  tool_calls: AgentToolCall[];
+  final_decision?: Decision | null;
+  explanation: string;
+  steps_used: number;
+  elapsed_ms: number;
+  stopped_reason: AgentStopReason;
 }
 
 export type OriginCheckStatus = "allowed" | "refused" | "not_requested";
@@ -384,6 +423,8 @@ export const api = {
       body: { config_text: configText },
     }),
   directionLog: (signal?: AbortSignal) => request<DirectionLogResponse>("/api/v1/direction-log", { signal }),
+  runAgent: (body: AgentRunRequest) =>
+    request<AgentRunResponse>("/api/v1/agent/run", { method: "POST", body }),
 };
 
 const TOKEN_KEY = "trustgate.adminToken";

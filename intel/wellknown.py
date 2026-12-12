@@ -2,9 +2,13 @@
 
 Live calls go through the origin-bound `core.egress.EgressProxy`: the API key is
 attached host-side from the vault, DNS is pinned and SSRF-checked, and every
-request is bounded by a 15 second timeout. When the client is configured for
-offline use it serves the bundled fixture. When live evidence is expected but
-missing, the client fails closed and never substitutes fixture records.
+request is bounded by a timeout. Resolve uses an 8 second budget; if it times
+out, the client retries as a live search (6 seconds, MCP only, live, remote)
+before failing closed. Successful live resolve results are cached in memory for
+10 minutes and replayed as deep copies; failures and fixture records are never
+cached. When the client is configured for offline use it serves the bundled
+fixture. When live evidence is expected but missing, the client fails closed and
+never substitutes fixture records.
 """
 
 from __future__ import annotations
@@ -14,10 +18,12 @@ import logging
 import math
 import re
 import threading
+import time
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from pydantic import Field
@@ -34,9 +40,13 @@ _log = logging.getLogger(__name__)
 _FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "wellknown_fixture.json"
 _AGENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 DEFAULT_TIMEOUT_SECONDS = 15.0
+RESOLVE_TIMEOUT_SECONDS = 8.0
+SEARCH_TIMEOUT_SECONDS = 6.0
+RESOLVE_CACHE_TTL_SECONDS = 600.0
 _LIVE_STATUS = "live"
 _WELLKNOWN_SECRET = "wellknown"
 _MAX_REASON_LENGTH = 160
+_RESOLVE_CACHE_MAX_ENTRIES = 256
 _HISTORY_EVENT_KEYS = (
     "history_events",
     "historyEvents",
@@ -291,7 +301,7 @@ def _extract_candidates(payload: Any) -> list[Any]:
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
-        for key in ("candidates", "results", "agents", "servers"):
+        for key in ("candidates", "results", "agents", "servers", "items"):
             value = payload.get(key)
             if isinstance(value, list):
                 return value
@@ -299,7 +309,7 @@ def _extract_candidates(payload: Any) -> list[Any]:
         if isinstance(data, list):
             return data
         if isinstance(data, dict):
-            for key in ("candidates", "results", "agents", "servers"):
+            for key in ("candidates", "results", "agents", "servers", "items"):
                 value = data.get(key)
                 if isinstance(value, list):
                     return value
@@ -376,6 +386,14 @@ def _safe_reason(exc: BaseException) -> str:
     return reason[:_MAX_REASON_LENGTH]
 
 
+def _is_timeout_error(exc: BaseException) -> bool:
+    """True only for an egress timeout, matching `_safe_reason`'s classification."""
+
+    return isinstance(exc, EgressError) and isinstance(
+        exc.__cause__, httpx.TimeoutException
+    )
+
+
 @lru_cache(maxsize=1)
 def _fixture_raw() -> tuple[dict[str, Any], ...]:
     try:
@@ -424,12 +442,18 @@ class WellknownClient:
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         offline: bool = False,
         secret_name: str = _WELLKNOWN_SECRET,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         settings = get_settings()
         self.base_url = (base_url or settings.wellknown_base_url).rstrip("/")
         self.timeout = float(timeout)
         self.offline = offline or settings.offline
         self.secret_name = secret_name
+        self._clock = clock
+        self._cache_lock = threading.Lock()
+        self._resolve_cache: dict[
+            tuple[str, int, bool], tuple[float, list[WellknownCandidate]]
+        ] = {}
         self._provenance = threading.local()
         self._default_source = "fixture" if self.offline else "unknown"
         self._default_reason: str | None = "offline mode" if self.offline else None
@@ -549,7 +573,14 @@ class WellknownClient:
         reason = self.last_reason or self._config_reason or f"{operation} unavailable"
         return IntelUnavailable(f"wellknown {operation} unavailable: {reason}")
 
-    def _request(self, method: str, url: str, *, body: Any = None) -> httpx.Response:
+    def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        body: Any = None,
+        timeout: float | None = None,
+    ) -> httpx.Response:
         if self._egress is None:
             raise EgressError("wellknown egress client is not configured")
         return self._egress.request(
@@ -558,6 +589,7 @@ class WellknownClient:
             secret_name=self.secret_name,
             headers={"Accept": "application/json"},
             json=body,
+            timeout=timeout,
         )
 
     @staticmethod
@@ -582,11 +614,20 @@ class WellknownClient:
                 self.last_reason or self._config_reason or "wellknown live client is not configured",
             )
             raise self._unavailable_error("resolve")
+        cache_key = (
+            (need, max_results, require_live) if isinstance(need, str) else None
+        )
+        if cache_key is not None:
+            cached = self._cache_lookup(cache_key)
+            if cached is not None:
+                self._record("live", "cached")
+                return cached
         try:
             response = self._request(
                 "POST",
                 f"{self.base_url}/resolve",
                 body={"need": need, "limit": max_results, "requireLive": require_live},
+                timeout=RESOLVE_TIMEOUT_SECONDS,
             )
             response.raise_for_status()
             raw = _extract_candidates(response.json())
@@ -599,11 +640,103 @@ class WellknownClient:
                 raise ValueError("wellknown resolve candidates could not be mapped")
             if require_live:
                 candidates = [item for item in candidates if item.status == _LIVE_STATUS]
-            self._record("live")
-            return candidates[:max_results]
+        except EgressError as exc:
+            if not _is_timeout_error(exc):
+                reason = self._record_failure("resolve", exc)
+                raise IntelUnavailable(f"wellknown resolve unavailable: {reason}") from exc
+            return self._resolve_via_search(
+                need,
+                max_results=max_results,
+                require_live=require_live,
+                cache_key=cache_key,
+                resolve_timeout=exc,
+            )
         except Exception as exc:
             reason = self._record_failure("resolve", exc)
             raise IntelUnavailable(f"wellknown resolve unavailable: {reason}") from exc
+        results = candidates[:max_results]
+        self._cache_store(cache_key, results)
+        self._record("live")
+        return results
+
+    def _resolve_via_search(
+        self,
+        need: str,
+        *,
+        max_results: int,
+        require_live: bool,
+        cache_key: tuple[str, int, bool] | None,
+        resolve_timeout: EgressError,
+    ) -> list[WellknownCandidate]:
+        """Retry a timed-out resolve as a live search, or fail closed."""
+
+        query = urlencode(
+            {"q": need, "protocol": "mcp", "status": "live", "remote": "true"}
+        )
+        try:
+            response = self._request(
+                "GET",
+                f"{self.base_url}/search?{query}",
+                timeout=SEARCH_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            raw = _extract_candidates(response.json())
+            candidates: list[WellknownCandidate] = []
+            for item in raw:
+                candidate = _map_candidate(item)
+                if candidate is not None:
+                    candidates.append(candidate)
+            if raw and not candidates:
+                raise ValueError("wellknown search candidates could not be mapped")
+            if require_live:
+                candidates = [item for item in candidates if item.status == _LIVE_STATUS]
+        except Exception as exc:
+            reason = (
+                f"resolve {_safe_reason(resolve_timeout)}; "
+                f"search fallback {_safe_reason(exc)}"
+            )[:_MAX_REASON_LENGTH]
+            self._record("unavailable", reason)
+            _log.warning(
+                "wellknown resolve and search fallback failed; failing closed: %s",
+                reason,
+            )
+            raise IntelUnavailable(f"wellknown resolve unavailable: {reason}") from exc
+        results = candidates[:max_results]
+        self._cache_store(cache_key, results)
+        self._record("live", "search fallback")
+        return results
+
+    def _cache_lookup(
+        self, key: tuple[str, int, bool]
+    ) -> list[WellknownCandidate] | None:
+        now = self._clock()
+        with self._cache_lock:
+            entry = self._resolve_cache.get(key)
+            if entry is None:
+                return None
+            stored_at, candidates = entry
+            if now - stored_at >= RESOLVE_CACHE_TTL_SECONDS:
+                del self._resolve_cache[key]
+                return None
+            return [item.model_copy(deep=True) for item in candidates]
+
+    def _cache_store(
+        self,
+        key: tuple[str, int, bool] | None,
+        candidates: list[WellknownCandidate],
+    ) -> None:
+        """Cache successful live results only, evicting the oldest entries."""
+
+        if key is None:
+            return
+        now = self._clock()
+        copies = [item.model_copy(deep=True) for item in candidates]
+        with self._cache_lock:
+            self._resolve_cache.pop(key, None)
+            self._resolve_cache[key] = (now, copies)
+            while len(self._resolve_cache) > _RESOLVE_CACHE_MAX_ENTRIES:
+                oldest = next(iter(self._resolve_cache))
+                del self._resolve_cache[oldest]
 
     def _fixture_resolve(
         self, need: str, limit: int, require_live: bool

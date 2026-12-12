@@ -1,6 +1,6 @@
 import type { StageTimingsMs } from "../api";
 
-type StageKey = Exclude<keyof StageTimingsMs, "total_ms">;
+type StageKey = Exclude<keyof StageTimingsMs, "total_ms" | "llm_checker_ms">;
 
 const STAGES: readonly { key: StageKey; label: string; color: string }[] = [
   { key: "wellknown_ms", label: "wellknown", color: "bg-signal" },
@@ -33,6 +33,10 @@ export default function LatencyWaterfall({ timings, className }: { timings: Stag
     color: stage.color,
     value: ms(timings[stage.key]),
   }));
+  const llmMs = timings.llm_checker_ms;
+  if (typeof llmMs === "number" && Number.isFinite(llmMs)) {
+    stages.push({ key: "llm_checker_ms", label: "LLM checker", color: "bg-amber-300", value: ms(llmMs) });
+  }
   const attributed = stages.reduce((sum, stage) => sum + stage.value, 0);
   const other = Math.max(total - attributed, 0);
   const segments = other > 0 ? [...stages, { key: "other", label: "other", color: OTHER_COLOR, value: other }] : stages;

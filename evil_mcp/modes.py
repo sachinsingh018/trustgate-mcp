@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 MODES: tuple[str, ...] = (
     "clean",
@@ -32,10 +35,28 @@ class ModeState:
             mode = env_mode if env_mode in MODES else DEFAULT_MODE
         self._lock = threading.Lock()
         self._mode = _validate_mode(mode)
+        # Per-instance override so one in-process caller can borrow a mode without
+        # changing what every other request observes.
+        self._override: ContextVar[str | None] = ContextVar(
+            f"evil_mcp_mode_override_{id(self)}", default=None
+        )
 
     def get(self) -> str:
+        override = self._override.get()
+        if override is not None:
+            return override
         with self._lock:
             return self._mode
+
+    @contextmanager
+    def scoped(self, mode: str) -> Iterator[None]:
+        """Borrow `mode` for this context only; the global mode is never touched."""
+
+        token = self._override.set(_validate_mode(mode))
+        try:
+            yield
+        finally:
+            self._override.reset(token)
 
     def set(self, mode: str) -> str:
         _validate_mode(mode)

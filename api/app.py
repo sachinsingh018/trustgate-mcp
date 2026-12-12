@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from agent.demo_agent import AgentUnavailable, DemoAgent
 from api.auth import require_admin
 from api.ratelimit import SlidingWindowLimiter, rate_limit
 from core.audit import AuditEntry
@@ -25,6 +26,8 @@ from core.queue import QueueCase
 from core.receipts import ReceiptRecord
 from core.schemas import (
     AblationResponse,
+    AgentRunRequest,
+    AgentRunResponse,
     AuditConfigRequest,
     AuditConfigResponse,
     DirectionLogResponse,
@@ -353,6 +356,18 @@ def create_app(
         if not log_path.is_file():
             raise HTTPException(status_code=404, detail="direction log unavailable")
         return load_direction_log(log_path)
+
+    @app.post(
+        "/api/v1/agent/run",
+        response_model=AgentRunResponse,
+        responses={503: {"description": "Live agent unavailable"}},
+        dependencies=[Depends(rate_limit("agent"))],
+    )
+    def run_agent(payload: AgentRunRequest) -> AgentRunResponse:
+        try:
+            return DemoAgent(gateway).run(payload)
+        except AgentUnavailable as exc:
+            raise HTTPException(status_code=503, detail="live agent unavailable") from exc
 
     # Registered last: explicit routes only (no catch-all), so API paths can never be shadowed.
     dist = UI_DIST_DEFAULT if ui_dist is None else ui_dist

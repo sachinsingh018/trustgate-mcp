@@ -22,6 +22,7 @@ from core.egress import EgressProxy
 from core.firewall import Firewall
 from core.guidance import agent_guidance
 from core.learned_cases import DEFAULT_LEARNED_CASES_PATH, append_learned_case
+from core.llm_checker import LlmChecker
 from core.models import (
     InspectionInput,
     ThreatFinding,
@@ -47,6 +48,8 @@ from core.receipts import (
 from core.rules import (
     RULE_HUMAN_POLICY_BLOCK,
     RULE_KILL_SWITCH_QUARANTINE,
+    RULE_LLM_CHECKER_UNAVAILABLE,
+    RULE_LLM_SEMANTIC_FLAG,
     decide,
     finding,
 )
@@ -93,6 +96,7 @@ SHORT_MESSAGE_LIMIT = 240
 
 _OUTBOUND_KEYS = frozenset({"outbound_request", "exfil_attempt"})
 _UNAVAILABLE_RULES = frozenset({"RULE_SANDBOX_TIMEOUT", "RULE_SANDBOX_ERROR", "RULE_SERVER_NOT_LIVE"})
+_LLM_CHECKER_RULES = frozenset({RULE_LLM_SEMANTIC_FLAG, RULE_LLM_CHECKER_UNAVAILABLE})
 _DECISION_COST: dict[str, float] = {"allow": 0.0, "pause_for_review": 0.5, "block": 1.0}
 
 
@@ -203,6 +207,7 @@ class _CallState:
     target_origin: str | None = None
     canary: str | None = None
     canary_bytes_leaked: int = 0
+    llm_checker_ms: float | None = None
 
 
 # Bound by TrustGate.execute for one call; concurrent calls each see their own state.
@@ -267,6 +272,7 @@ class TrustGate:
         resolver: Resolver | None = None,
         history_path: Path | None = None,
         learned_cases_path: Path | None = None,
+        llm_checker: LlmChecker | None = None,
     ) -> None:
         self.settings: Settings = get_settings()
         self.data_dir: Path = Path(data_dir) if data_dir is not None else Path(self.settings.data_dir)
@@ -301,6 +307,9 @@ class TrustGate:
         self.signer = signer or ReceiptSigner(self.settings.ed25519_private_key_b64 or None)
         self.vault = vault or SecretVault.from_env()
         self._register_host_only_secrets()
+        self.llm_checker = llm_checker or LlmChecker.from_settings(
+            self.vault, self._resolver, self.offline
+        )
         self.kev = kev or KevCatalog(cache_path=self.data_dir / "kev_cache.json", offline=self.offline)
         try:
             self.kev.load()
@@ -470,10 +479,17 @@ class TrustGate:
                     pass
             total_ms = (time.perf_counter() - started) * 1000.0
             timings = {key: round(value, 3) for key, value in call.timings_ms.items()}
+            llm_checker_ms = (
+                None if call.llm_checker_ms is None else round(call.llm_checker_ms, 3)
+            )
             return response.model_copy(
                 update={
                     "agent_guidance": self._guidance(req, response),
-                    "stage_timings_ms": StageTimingsMs(**timings, total_ms=round(total_ms, 3)),
+                    "stage_timings_ms": StageTimingsMs(
+                        **timings,
+                        total_ms=round(total_ms, 3),
+                        llm_checker_ms=llm_checker_ms,
+                    ),
                     "vault_trace": self._vault_trace(req, call),
                 }
             )
@@ -709,6 +725,7 @@ class TrustGate:
         """Close every backing store without raising."""
 
         for component in (
+            self.llm_checker,
             self.router,
             self.wellknown,
             self.egress,
@@ -860,6 +877,39 @@ class TrustGate:
                 )
             )
             decision = decide(findings)
+
+        if decision == "allow" and self.llm_checker.enabled:
+            checker_started = time.perf_counter()
+            try:
+                checker_findings = self.llm_checker.check(
+                    server_id=facts.server_id,
+                    tool_name=primary.tool_schema.name,
+                    tool_description=primary.tool_schema.description,
+                    arguments=dict(req.arguments),
+                    output=output,
+                )
+                # Tier 2 is additive only: accept just the pause-capable checker
+                # rules, so it can never override a block or turn a pause into allow.
+                allowed_checker_findings: list[ThreatFinding] = []
+                for item in checker_findings:
+                    if item.rule_id not in _LLM_CHECKER_RULES:
+                        raise ValueError("checker returned a rule outside its contract")
+                    allowed_checker_findings.append(item)
+            except Exception:
+                allowed_checker_findings = [
+                    finding(
+                        RULE_LLM_CHECKER_UNAVAILABLE,
+                        "llm_checker",
+                        "semantic checker failed",
+                    )
+                ]
+            finally:
+                _CALL.get().llm_checker_ms = (
+                    time.perf_counter() - checker_started
+                ) * 1000.0
+            if allowed_checker_findings:
+                findings = _dedupe([*findings, *allowed_checker_findings])
+                decision = decide(findings)
 
         primary_with_output = primary.model_copy(update={"output": output, "has_output": True})
         return self._finalize(

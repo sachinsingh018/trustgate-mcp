@@ -51,3 +51,17 @@ cd ui && npm run dev                                 # terminal 2, serves http:/
 The API allows CORS from `http://localhost:5173` and `http://127.0.0.1:5173` only. In dev builds the UI calls `http://127.0.0.1:8000` by default.
 
 Admin token: admin-only actions (mode switch, queue decisions, eval runs) need `TRUSTGATE_ADMIN_TOKEN`. Enter it in the UI's token field; the browser keeps it in `sessionStorage` only, and production bundles start with the field blank. For local dev convenience you may set `VITE_DEMO_ADMIN_TOKEN` in `ui/.env.local`; the UI reads it only in dev builds, so production builds never include it. Do not commit `ui/.env.local`.
+
+## Deploy (Docker)
+
+A multi-stage build compiles the Control Tower UI on Node 20, then serves the API and the built UI from one non-root Python 3.12 container on port 8000.
+
+```bash
+docker build -t trustgate-mcp .
+docker run --rm -p 8000:8000 --env-file .env trustgate-mcp
+```
+
+- Secrets are injected at runtime only. `.env` never enters the image (see `.dockerignore`); every key arrives through `--env-file` or `-e`.
+- `PORT` is honored (default `8000`), the container runs as user `trustgate` (uid 10001), and its healthcheck polls `/health`.
+- The audit chain and receipts live in `/app/var` (`TRUSTGATE_DATA_DIR`). Mount a volume to persist them across containers: `-v trustgate-var:/app/var`.
+- Without `COMMANDCODE_API_KEY`, `POST /api/v1/agent/run` (the demo host agent card) runs a labeled `offline_replay` trace. With a key, it makes live Command Code tool calls; `LLM_CHECKER_ENABLED` gates the Tier 2 semantic checker and defaults to on only when a key is configured.

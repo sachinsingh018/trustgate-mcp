@@ -179,7 +179,11 @@ def test_wellknown_live_resolve_without_require_live_keeps_dead_servers(monkeypa
     ("kind", "reason"),
     [
         pytest.param("network", "egress request failed", id="network"),
-        pytest.param("timeout", "egress request timed out", id="timeout"),
+        pytest.param(
+            "timeout",
+            "resolve egress request timed out; search fallback egress request timed out",
+            id="timeout",
+        ),
         pytest.param("http", "http status 500", id="http-500"),
         pytest.param("malformed", "invalid response payload", id="malformed-json"),
         pytest.param("shape", "invalid response payload", id="missing-candidates"),
@@ -193,7 +197,11 @@ def test_wellknown_online_resolve_failure_never_uses_fixture(monkeypatch, kind, 
     with pytest.raises(IntelUnavailable):
         client.resolve("sec-filing-analyzer")
 
-    assert len(calls) == 1
+    # A resolve timeout is retried once as a live search before failing closed.
+    assert len(calls) == (2 if kind == "timeout" else 1)
+    if kind == "timeout":
+        assert [call.method for call in calls] == ["POST", "GET"]
+        assert calls[1].url.path == "/api/v1/search"
     assert client.last_source == "unavailable"
     assert client.last_reason == reason
     assert _fake_key() not in (client.last_reason or "")

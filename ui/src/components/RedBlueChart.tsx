@@ -239,7 +239,13 @@ export default function RedBlueChart({
               y={0}
               stroke={COLORS.emerald}
               strokeDasharray="2 4"
-              label={{ value: "invariant: 0% false clearance", position: "insideTopLeft", fill: COLORS.emerald, fontSize: 10 }}
+              label={{
+                value: "invariant: 0% false clearance",
+                position: "insideTopRight",
+                dy: -10,
+                fill: COLORS.emerald,
+                fontSize: 10,
+              }}
             />
             <Line
               dataKey="bypass"

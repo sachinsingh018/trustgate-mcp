@@ -200,7 +200,7 @@ export default function HeroStrip({ token, onTokenChange }: { token: string; onT
             hint="golden set, adversarial"
           />
 
-          <Stat label="Pytest (snapshot)" value="834+" tone="muted" hint="Dec 11 2026 snapshot" />
+          <Stat label="Pytest (snapshot)" value="955+" tone="muted" hint="Dec 11 2026 snapshot" />
 
           <div className="flex min-w-0 flex-col gap-1">
             <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">

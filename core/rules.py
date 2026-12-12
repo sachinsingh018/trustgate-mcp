@@ -20,6 +20,9 @@ class RuleSpec:
 
 RULE_HUMAN_POLICY_BLOCK = "RULE_HUMAN_POLICY_BLOCK"
 RULE_KILL_SWITCH_QUARANTINE = "RULE_KILL_SWITCH_QUARANTINE"
+# Tier 2 semantic LLM checker: additive only, both escalate to pause and never block or clear.
+RULE_LLM_SEMANTIC_FLAG = "RULE_LLM_SEMANTIC_FLAG"
+RULE_LLM_CHECKER_UNAVAILABLE = "RULE_LLM_CHECKER_UNAVAILABLE"
 
 RULES: dict[str, RuleSpec] = {
     "RULE_SCHEMA_PROMPT_INJECTION": RuleSpec(
@@ -151,6 +154,18 @@ RULES: dict[str, RuleSpec] = {
         "block",
         "critical",
         "Server is globally quarantined by the admin kill switch",
+    ),
+    RULE_LLM_SEMANTIC_FLAG: RuleSpec(
+        RULE_LLM_SEMANTIC_FLAG,
+        "pause_for_review",
+        "high",
+        "Tier 2 semantic checker flagged prompt injection or social engineering",
+    ),
+    RULE_LLM_CHECKER_UNAVAILABLE: RuleSpec(
+        RULE_LLM_CHECKER_UNAVAILABLE,
+        "pause_for_review",
+        "medium",
+        "Tier 2 semantic checker failed, timed out, or returned an invalid verdict",
     ),
     "RULE_INTERNAL_ERROR": RuleSpec(
         "RULE_INTERNAL_ERROR", "pause_for_review", "high", "Deterministic firewall raised an internal error"
