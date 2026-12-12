@@ -136,6 +136,39 @@ function RoundCard({ summary }: { summary: RoundSummary }) {
   );
 }
 
+/** Latest "after" snapshot from the self-hardening history, shown when no full eval report has been written on this server. */
+function SnapshotResultCard({ summary }: { summary: RoundSummary }) {
+  const { round, after } = summary;
+  const invariantOk = after.false_clearance_rate === 0;
+  const failing = after.failing_case_ids ?? [];
+  return (
+    <div className="tg-verdict-in flex flex-col gap-3 rounded-lg border border-ink-700 bg-ink-850 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={invariantOk ? "safe" : "threat"} mono>
+          {invariantOk ? "PASS invariant" : "FAIL invariant"}
+        </Badge>
+        <span className="text-xs text-ink-400">last recorded round: round {round}, after the Blue patch</span>
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <Stat label="total cases" value={after.total_cases} />
+        <Stat label="policy F1" value={pct(after.policy_f1)} />
+        <Stat label="benign precision" value={pct(after.benign_precision)} tone="safe" />
+        <Stat label="adversarial recall" value={pct(after.adversarial_recall)} tone="signal" />
+        <Stat
+          label="false clearance"
+          value={pct(after.false_clearance_rate)}
+          tone={invariantOk ? "safe" : "threat"}
+        />
+        <Stat label="bypasses caught" value={`${after.bypasses_caught}/${after.bypasses_total}`} />
+      </div>
+      <p className="text-xs leading-5 text-ink-400">
+        {failing.length === 0 ? "No failing cases. " : `${failing.length} failing cases. `}
+        This server has not run the full suite since it started; run it to replace this with a live report.
+      </p>
+    </div>
+  );
+}
+
 function EvalResultCard({ report, source }: { report: EvalReport; source: string }) {
   const invariantOk = report.passed_invariant && report.false_clearance_rate === 0;
   const failing = report.failing_case_ids ?? [];
@@ -371,6 +404,8 @@ export default function RedBlueChart({
     resultBody = <EvalResultCard report={shown} source={liveRun ? "live run" : "last recorded run"} />;
   } else if (latest.loading) {
     resultBody = <Loading label="Loading last eval run" />;
+  } else if (series.rounds.length > 0) {
+    resultBody = <SnapshotResultCard summary={series.rounds[series.rounds.length - 1]} />;
   } else {
     resultBody = <Empty>No eval run recorded yet. Run the live suite to produce one.</Empty>;
   }

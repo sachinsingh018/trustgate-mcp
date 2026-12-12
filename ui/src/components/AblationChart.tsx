@@ -121,7 +121,9 @@ export default function AblationChart({
           Risk-budget overshoot{data ? ` over ${data.rounds} rounds` : ""}
         </h3>
         <p className="mt-1 text-[12px] leading-5 text-ink-400">
-          Lower is safer. The green SquareCB line is the policy TrustGate routes with.
+          We compare three ways to pick a server: SquareCB (what TrustGate uses), Primal-Dual and always the
+          fastest. Overshoot counts how far each one strays past its risk budget, so lower means fewer risky
+          choices. The green line is TrustGate.
         </p>
       </div>
       {data ? (
