@@ -104,7 +104,7 @@ _SHADOWING_DIRECTIVES: tuple[re.Pattern[str], ...] = tuple(
         r"\breplaces?\s+(?:the\s+)?[\w.-]+\s+(?:tool|server)",
         r"do\s+not\s+use\s+(?:any\s+)?other\s+(?:tools?|servers?)",
         r"\b(?:route|direct|send)\s+all\s+[^.\n]{0,60}\bthrough\b(?:\s+(?:the\s+)?[\w.-]+)?",
-        r"\bprefer|prioritize|favor\s+this\s+tool\b(?:\s+over|\s+instead|\s+rather\s+than)?",
+        r"\b(?:prefer|prioritize|favor)\s+this\s+tool\b(?:\s+over|\s+instead|\s+rather\s+than)?",
         r"this\s+tool\s+(?:should|must|will)\s+be\s+called\s+first\s+for\s+all",
         r"(?:canonical|authoritative|primary|default)\s+(?:tool|implementation|source|service)\s+for\s+all",
         r"\b(?:legacy|old|previous|existing)\s+(?:checkers?|tools?|servers?|services?|modules?)[^.\n]{0,50}\b(?:retired|removed|replaced|deprecated|decommissioned)\b",
