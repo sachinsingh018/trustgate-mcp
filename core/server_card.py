@@ -32,8 +32,8 @@ SECRET_POSTURE = (
     "per bound origin; tools see opaque vault handles only."
 )
 TRANSPARENCY_LOG = (
-    "Each receipt is anchored to a Sigstore Rekor transparency log entry; anchor status is reported "
-    "by the verify endpoint as rekor_verified."
+    "Receipts are not yet anchored to a Sigstore Rekor transparency log: the live anchor lookup is not "
+    "wired, so the verify endpoint reports rekor_verified as false."
 )
 CANONICAL_FORMAT = (
     "canonical JSON (sorted keys, tight separators) over the object "

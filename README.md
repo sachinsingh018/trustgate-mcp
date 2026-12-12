@@ -3,13 +3,13 @@
 Zero-trust MCP firewall, host-proxy secret vault, dual-sandbox execution proxy, and cryptographic receipt ledger built for **Agent Stack 48** (Track 2 + Human+Tech Week).
 
 ## Why
-Wellknown indexes 120,770 agent/MCP endpoints, yet only 35.9% are live and 0.41% have verified owners. TrustGate MCP sits between any host agent and untrusted MCP servers to resolve live reliable tools, inspect schemas and supply-chain CVEs, isolate execution behind `SandboxRunner`, trap leaked secrets, require human four-eyes approval on anomalies, and issue Ed25519-signed Wellknown receipts anchored in Sigstore Rekor.
+Wellknown indexes 120,770 agent/MCP endpoints, yet only 35.9% are live and 0.41% have verified owners. TrustGate MCP sits between any host agent and untrusted MCP servers to resolve live reliable tools, inspect schemas and supply-chain CVEs, isolate execution behind `SandboxRunner`, trap leaked secrets, require human four-eyes approval on anomalies, and issue Ed25519-signed receipts in Wellknown's v1 format.
 
 ## Docs & Contracts
 - [SPEC.md](SPEC.md) - Architecture, threat intel feeds, and 90-second demo script
 - [openapi.yaml](openapi.yaml) - Frozen HTTP API contract for the Control Tower
 - [DIRECTION_LOG.md](DIRECTION_LOG.md) - Pure-AI experiment log tracking all human direction
-- [evals/golden_set_spec.md](evals/golden_set_spec.md) - 60-case golden benchmark spec (`0%` false-clearance invariant)
+- [evals/golden_set_spec.md](evals/golden_set_spec.md) - Golden benchmark spec, written for the first 60 cases; the set now has 120 (`0%` false-clearance invariant)
 
 ## Adopt in one line
 Route every MCP call your agent makes through TrustGate by adding one server to your `mcp.json`:
@@ -33,7 +33,7 @@ flowchart LR
     S3 --> SB[(local / Sandcovery / BoxLite)]
     S4 -->|anomaly| Q[Four-eyes human queue]
     Q -->|reject| P[Learned policy, every agent inherits]
-    S5 --> W[Wellknown receipts + Sigstore Rekor]
+    S5 --> W[Wellknown v1 receipts]
     G -->|allow / block / pause| A
 ```
 
@@ -53,7 +53,10 @@ flowchart LR
 - **Real-world Wellknown scan (read-only, public metadata):** `python -m evals.wellknown_scan collect` then `analyze` samples live MCP records across all 18 categories (the index caps paging at offset 10,000, so this is a seeded stratified sample, not the whole index) and runs the firewall rules plus the ML gate over each tool's description. Only Wellknown's own API is called; no third-party server is contacted. Sample: **1,700 records of 40,244 live MCP records, 1,554 exposing tools, 27,511 tool descriptions**. **74% (20,391) of descriptions sit at the index's 160 character cap**, so metadata-only vetting cannot see the text an agent actually reads. Wellknown's own hidden-text check found 1 concealed item in 1,554 servers. Our rules plus ML flagged 13 records (0.8%) after the regex fix, and on manual review **all 21 flagged tools were false positives** (9 ML on benign tools, 9 from one Persian-language server where zero-width non-joiners are normal typography, 2 URL templates, 1 pattern misfire), so we found no confirmed malicious description in the visible text. Before the fix the same scan flagged 122 records, which is how the regex bug was found. Per-server detail stays local under `var/` and is not published, because a heuristic flag is not proof of malice. The takeaway is not that the index is clean: the visible metadata is mostly benign and truncated, and the attacks arrive at runtime (changed tool surfaces, poisoned outputs, exfiltration), which is where a runtime firewall works.
 - **Routing:** Cancellation-Free Constrained SquareCB (arXiv:2611.21880v2), expected-cost overshoot 0.0 vs Primal-Dual 29.04 vs Static 82.5 (500 rounds, seed 7).
 - **Tests:** 1,091 pytest passing.
-- **Live sponsors:** Sandcovery Cloud EC2 sandbox (clean allows, canary exfil blocks) and Wellknown v1 receipt verify.
+- **Live sponsors:** the hosted demo runs every tool call in a fresh BoxLite microVM (`/health` reports `sandbox_backend: boxlite`). Sandcovery Cloud EC2 runs behind the same `SandboxRunner` (verified live: clean allows, canary exfil blocks) and is one setting away (`SANDBOX_BACKEND=sandcovery`). Wellknown stores each live receipt (it carries a `wellknown_receipt_id`); Wellknown checks the signature only once our public key is attached to our record.
+- **Not yet live:** the Sigstore Rekor anchor check exists in `core/receipts.py`, but the live lookup is not wired, so every receipt reports `rekor_verified: false`.
+- **Tier 2 checker fails closed:** when the LLM checker is enabled, any checker failure (3 s timeout, API error, malformed answer) pauses the call for human review with `RULE_LLM_CHECKER_UNAVAILABLE` instead of allowing it, so an otherwise clean call can pause.
+- **License:** MIT, see [LICENSE](LICENSE).
 - **Built by AI under human gates:** every direction call is in [DIRECTION_LOG.md](DIRECTION_LOG.md).
 
 ## Quickstart

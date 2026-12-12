@@ -28,7 +28,8 @@ As of Dec 11, 2026, the Wellknown index tracks **120,770** agent and MCP records
    - **Fail closed:** Any rule trip, schema mismatch, drift event, or sandbox timeout halts execution and queues the call in the four-eyes human approval queue (never auto-clears).
 5. **Cryptographic Proof:**
    - Build canonical v1 receipt JSON (`inputHash`, `outputHash`, `outcome`), sign with Ed25519, and submit to Wellknown `POST /api/v1/receipts` (after claiming the agent record via GitHub `repo_file`).
-   - Verify receipts against Wellknown daily **Sigstore Rekor** Merkle anchors and append every allow, block, override, and receipt to a tamper-evident **SHA-256 hash-chained SQLite audit log**.
+   - Append every allow, block, override, and receipt to a tamper-evident **SHA-256 hash-chained SQLite audit log**.
+   - Planned, not yet live: verify receipts against Wellknown daily **Sigstore Rekor** Merkle anchors. The check exists in `core/receipts.py` (`RekorVerifier`), but the live anchor lookup is not wired, so every receipt reports `rekor_verified: false`.
 
 ## 3. MCP Server Surface
 TrustGate exposes four MCP tools to any host agent:
@@ -57,6 +58,6 @@ When a human reviewer marks a queued item as a false positive (`approve_override
 
 ## 7. 90-Second Judge Demo ("Fool the Firewall")
 1. **0:00 to 0:20:** Show Wellknown live stats (0.41% verified owners) and the risk of handing API keys to unverified MCP servers.
-2. **0:20 to 0:45:** Run a clean compliance lookup through TrustGate; Wellknown resolves a live server, threat intel feeds clear it, host-proxy injects auth safely, and an Ed25519 + Rekor-verified receipt renders.
+2. **0:20 to 0:45:** Run a clean compliance lookup through TrustGate; Wellknown resolves a live server, threat intel feeds clear it, host-proxy injects auth safely, and an Ed25519-signed receipt renders (its Rekor anchor shows as not yet available).
 3. **0:45 to 1:15:** Flip the `EvilMCP` toggle to `rug_pull` + `canary_exfil`; TrustGate catches the schema drift and canary trap, blocks SSRF/egress in sandbox, and pauses in the four-eyes queue.
 4. **1:15 to 1:30:** Apply one human override on a benign edge case, watch the 60-case eval gate verify `0%` false clearance and promote the updated rule, and verify the SHA-256 audit chain.
