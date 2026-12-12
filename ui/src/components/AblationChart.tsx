@@ -1,8 +1,21 @@
 // Optimizer ablation (SquareCB vs Primal-Dual vs Static) loaded once from the live API.
 import { useMemo, useState, type CSSProperties } from "react";
-import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, errorMessage, type AblationPolicySeries, type AblationResponse } from "../api";
-import { Empty, ErrorBanner, SegmentedControl, Spinner, Stat, usePoll, type SegmentOption, type Tone } from "./ui";
+import {
+  ChartDepthDefs,
+  Empty,
+  ErrorBanner,
+  SegmentedControl,
+  Spinner,
+  Stat,
+  usePoll,
+  type SegmentOption,
+  type Tone,
+} from "./ui";
+
+/** SVG id prefix for this chart's depth defs; the ablation chart renders once per page. */
+const DEPTH_ID = "tg-ablation";
 
 type Metric = "expected" | "realized";
 type ChartRow = Record<string, number | undefined>;
@@ -214,9 +227,13 @@ function AblationBody({
           <span>Cumulative overshoot</span>
           <span className="font-mono">rounds 1 to {data.rounds}</span>
         </div>
-        <div role="img" aria-label={chartSummary} className="h-[220px] w-full min-w-0">
+        <div role="img" aria-label={chartSummary} className="tg-chart-well h-[236px] w-full min-w-0">
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={rows} margin={{ top: 8, right: 16, bottom: 4, left: 0 }}>
+            <ComposedChart data={rows} margin={{ top: 8, right: 16, bottom: 4, left: 0 }}>
+              <ChartDepthDefs
+                id={DEPTH_ID}
+                colors={Object.fromEntries(data.policies.map((policy, k) => [`p${k}`, policyColor(policy.name)]))}
+              />
               <CartesianGrid stroke={GRID_STROKE} strokeDasharray="3 3" />
               <XAxis
                 dataKey="round"
@@ -238,6 +255,20 @@ function AblationBody({
                 labelFormatter={(label) => `Round ${label}`}
                 formatter={(value) => (typeof value === "number" ? value.toFixed(2) : String(value))}
               />
+              {/* Fades under each line: depth only, drawn from the same values and kept out of the tooltip. */}
+              {data.policies.map((policy, k) => (
+                <Area
+                  key={`fill-${policy.name}`}
+                  type="monotone"
+                  dataKey={`p${k}`}
+                  stroke="none"
+                  fill={`url(#${DEPTH_ID}-fill-p${k})`}
+                  tooltipType="none"
+                  legendType="none"
+                  activeDot={false}
+                  isAnimationActive={false}
+                />
+              ))}
               {data.policies.map((policy, k) => (
                 <Line
                   key={policy.name}
@@ -245,12 +276,13 @@ function AblationBody({
                   dataKey={`p${k}`}
                   name={DISPLAY_NAMES[policy.name] ?? policy.name}
                   stroke={policyColor(policy.name)}
-                  strokeWidth={SQUARECB_PATTERN.test(policy.name) ? 3.5 : 1.75}
+                  strokeWidth={SQUARECB_PATTERN.test(policy.name) ? 3.5 : 2}
+                  filter={`url(#${DEPTH_ID}-shadow)`}
                   dot={false}
                   isAnimationActive={false}
                 />
               ))}
-            </LineChart>
+            </ComposedChart>
           </ResponsiveContainer>
         </div>
       </div>
@@ -264,17 +296,18 @@ function AblationBody({
                 max {data.mu_trajectory.length === 0 ? "n/a" : muMax.toFixed(3)}
               </span>
             </div>
-            <div role="img" aria-label={`Lagrange multiplier over ${data.rounds} rounds`} className="h-[60px] w-full min-w-0">
+            <div role="img" aria-label={`Lagrange multiplier over ${data.rounds} rounds`} className="tg-chart-well h-[72px] w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={muRows} margin={{ top: 4, right: 4, bottom: 0, left: 4 }}>
+                  <ChartDepthDefs id={`${DEPTH_ID}-mu`} colors={{ mu: SKY }} />
                   <XAxis dataKey="t" hide />
                   <YAxis hide domain={[0, "auto"]} />
                   <Area
                     type="monotone"
                     dataKey="mu"
                     stroke={SKY}
-                    fill={SKY}
-                    fillOpacity={0.18}
+                    fill={`url(#${DEPTH_ID}-mu-fill-mu)`}
+                    filter={`url(#${DEPTH_ID}-mu-shadow)`}
                     strokeWidth={1.5}
                     dot={false}
                     isAnimationActive={false}

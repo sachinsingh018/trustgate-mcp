@@ -53,7 +53,7 @@ export default function LatencyWaterfall({ timings, className }: { timings: Stag
         <span className="font-mono text-xs tabular-nums text-ink-100">{total.toFixed(2)} ms total</span>
       </div>
       <div
-        className="flex h-6 w-full divide-x divide-ink-950/60 overflow-hidden rounded-md border border-ink-700 bg-ink-950"
+        className="tg-track-3d flex h-7 w-full divide-x divide-ink-950/60 overflow-hidden rounded-md border border-ink-700 bg-ink-950"
         onMouseLeave={() => setHoveredKey(null)}
       >
         {segments.map((segment) => {
@@ -64,7 +64,7 @@ export default function LatencyWaterfall({ timings, className }: { timings: Stag
               key={segment.key}
               title={`${segment.label}: ${segment.value.toFixed(2)} ms`}
               onMouseEnter={() => setHoveredKey(segment.key)}
-              className={`${segment.color} flex items-center overflow-hidden transition-opacity duration-150 ${
+              className={`${segment.color} tg-bar-3d flex items-center overflow-hidden transition-opacity duration-150 ${
                 segment.value > 0 ? "min-w-[8px]" : "min-w-0"
               } ${dimmed ? "opacity-45" : "opacity-100"}`}
               style={{ width: `${width}%` }}

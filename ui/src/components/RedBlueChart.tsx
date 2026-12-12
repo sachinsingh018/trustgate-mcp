@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, ApiError, errorMessage } from "../api";
 import type { EvalHistorySnapshot, EvalReport } from "../api";
-import { Badge, Button, Empty, ErrorBanner, Hash, Panel, Spinner, Stat, UnlockPrompt, pct, usePoll } from "./ui";
+import { Badge, Button, ChartDepthDefs, Empty, ErrorBanner, Hash, Panel, Spinner, Stat, UnlockPrompt, pct, usePoll } from "./ui";
+
+/** SVG id prefix for this chart's depth defs; the chart renders once per page. */
+const DEPTH_ID = "tg-redblue";
 
 const COLORS = {
   crimson: "var(--color-threat)",
@@ -317,10 +320,11 @@ export default function RedBlueChart({
         <div
           role="img"
           aria-label={`Bypass, precision and recall across ${series.rounds.length} rounds`}
-          className="h-[240px] w-full min-w-0"
+          className="tg-chart-well h-[256px] w-full min-w-0"
         >
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={series.rows} margin={{ top: 14, right: 20, bottom: 8, left: 4 }}>
+            <ComposedChart data={series.rows} margin={{ top: 14, right: 20, bottom: 8, left: 4 }}>
+              <ChartDepthDefs id={DEPTH_ID} colors={{ bypass: COLORS.crimson }} />
               <CartesianGrid stroke={COLORS.grid} strokeDasharray="3 3" vertical={false} />
               <XAxis
                 dataKey="x"
@@ -349,13 +353,25 @@ export default function RedBlueChart({
                 cursor={{ stroke: COLORS.grid }}
               />
               <ReferenceLine y={0} stroke={COLORS.emerald} strokeDasharray="4 4" strokeWidth={1.5} />
+              {/* Fade under the bypass line: depth only, same values, kept out of the tooltip. */}
+              <Area
+                dataKey="bypass"
+                type="linear"
+                stroke="none"
+                fill={`url(#${DEPTH_ID}-fill-bypass)`}
+                tooltipType="none"
+                legendType="none"
+                activeDot={false}
+                isAnimationActive={false}
+              />
               <Line
                 dataKey="bypass"
                 name="Bypass rate (false clearance)"
                 type="linear"
                 stroke={COLORS.crimson}
-                strokeWidth={2}
-                dot={{ r: 3, fill: COLORS.crimson, strokeWidth: 0 }}
+                strokeWidth={2.25}
+                filter={`url(#${DEPTH_ID}-shadow)`}
+                dot={{ r: 3.5, fill: COLORS.crimson, stroke: COLORS.tooltipBg, strokeWidth: 1.5 }}
                 isAnimationActive={false}
               />
               <Line
@@ -363,8 +379,9 @@ export default function RedBlueChart({
                 name="Benign precision"
                 type="linear"
                 stroke={COLORS.emerald}
-                strokeWidth={2}
-                dot={{ r: 3, fill: COLORS.emerald, strokeWidth: 0 }}
+                strokeWidth={2.25}
+                filter={`url(#${DEPTH_ID}-shadow)`}
+                dot={{ r: 3.5, fill: COLORS.emerald, stroke: COLORS.tooltipBg, strokeWidth: 1.5 }}
                 isAnimationActive={false}
               />
               <Line
@@ -372,12 +389,13 @@ export default function RedBlueChart({
                 name="Adversarial recall"
                 type="linear"
                 stroke={COLORS.sky}
-                strokeWidth={1.5}
+                strokeWidth={1.75}
                 strokeDasharray="5 4"
-                dot={{ r: 2.5, fill: COLORS.sky, strokeWidth: 0 }}
+                filter={`url(#${DEPTH_ID}-shadow)`}
+                dot={{ r: 3, fill: COLORS.sky, stroke: COLORS.tooltipBg, strokeWidth: 1.5 }}
                 isAnimationActive={false}
               />
-            </LineChart>
+            </ComposedChart>
           </ResponsiveContainer>
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">

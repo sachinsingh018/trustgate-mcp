@@ -143,6 +143,27 @@ export function Button(props: {
   );
 }
 
+/**
+ * SVG defs that give a chart depth without moving any value: a soft drop shadow for lines and a
+ * vertical fade per color for fills. Reference them as `url(#${id}-shadow)` and `url(#${id}-fill-${key})`.
+ * The shadow filter uses user-space units so perfectly flat lines (zero-height boxes) still render.
+ */
+export function ChartDepthDefs({ id, colors }: { id: string; colors: Record<string, string> }) {
+  return (
+    <defs>
+      <filter id={`${id}-shadow`} filterUnits="userSpaceOnUse" x="-10%" y="-10%" width="120%" height="130%">
+        <feDropShadow dx="0" dy="3" stdDeviation="2.5" floodColor="#000" floodOpacity="0.65" />
+      </filter>
+      {Object.entries(colors).map(([key, color]) => (
+        <linearGradient key={key} id={`${id}-fill-${key}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" style={{ stopColor: color, stopOpacity: 0.3 }} />
+          <stop offset="100%" style={{ stopColor: color, stopOpacity: 0 }} />
+        </linearGradient>
+      ))}
+    </defs>
+  );
+}
+
 /** Banner over a recorded run so it is never mistaken for a live result. */
 export function ExampleNotice({ action, recordedAt }: { action: string; recordedAt: string }) {
   return (

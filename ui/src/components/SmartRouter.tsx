@@ -72,9 +72,9 @@ function Meter({ label, value, text, tone }: { label: string; value: number | nu
         aria-valuemax={1}
         aria-valuenow={value ?? undefined}
         aria-valuetext={text}
-        className="h-1.5 w-full overflow-hidden rounded-full bg-ink-700"
+        className="tg-track-3d h-2 w-full overflow-hidden rounded-full bg-ink-800"
       >
-        <div className={`h-full rounded-full ${BAR_CLASS[tone]}`} style={{ width: `${width}%` }} />
+        <div className={`tg-bar-3d h-full rounded-full ${BAR_CLASS[tone]}`} style={{ width: `${width}%` }} />
       </div>
     </div>
   );
