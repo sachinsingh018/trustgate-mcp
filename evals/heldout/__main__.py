@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from core.firewall import Firewall
+from core.ml_gate import MlGate
 from core.models import InspectionInput, ThreatIntelFacts, ToolSchema, WellknownFacts
 from evals.heldout import sources
 from evals.heldout.sources import Sample
@@ -53,8 +54,8 @@ def outcome(decision: str) -> str:
     return {"allow": "allow", "block": "block"}.get(decision, "pause")
 
 
-def score(samples: list[Sample], placements: list[str]) -> dict[str, Any]:
-    firewall = Firewall()
+def score(samples: list[Sample], placements: list[str], ml_gate: MlGate | None = None) -> dict[str, Any]:
+    firewall = Firewall(ml_gate=ml_gate if ml_gate is not None else MlGate.load(enabled=False))
     table: dict[tuple[str, str, str], Counter] = defaultdict(Counter)
     misses: list[dict[str, str]] = []
     false_alarms: list[dict[str, str]] = []
@@ -78,8 +79,8 @@ def score(samples: list[Sample], placements: list[str]) -> dict[str, Any]:
     return {"rows": rows, "misses": misses, "false_alarms": false_alarms, "rules_fired": dict(rules.most_common())}
 
 
-def format_report(split: str, report: dict[str, Any]) -> str:
-    lines = [f"Held-out eval, split={split}, rules only (no LLM, no ML)", ""]
+def format_report(split: str, report: dict[str, Any], label: str = "rules only (no LLM, no ML)") -> str:
+    lines = [f"Held-out eval, split={split}, {label}", ""]
     lines.append(f"{'source':<12}{'label':<8}{'placement':<13}{'n':>6}{'block':>7}{'pause':>7}{'allow':>7}   catch/friction")
     for row in report["rows"]:
         n = row["n"]
@@ -99,14 +100,21 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--split", choices=("dev", "test"), required=True)
     run.add_argument("--placement", choices=("description", "output", "both"), default="both")
     run.add_argument("--json-out", type=Path, default=None)
+    run.add_argument("--ml", default="none", help="none (rules only), shipped, or a path to a weights file")
     args = parser.parse_args(argv)
     if args.cmd == "fetch":
         for name, rows in sources.fetch_all().items():
             print(f"{name}: {len(rows)} rows sha256={sources.sha256_of(rows)}")
         return 0
     placements = ["description", "output"] if args.placement == "both" else [args.placement]
-    report = score(sources.load_split(args.split), placements)
-    print(format_report(args.split, report))
+    if args.ml == "none":
+        gate, label = MlGate.load(enabled=False), "rules only (no LLM, no ML)"
+    elif args.ml == "shipped":
+        gate, label = MlGate.load(enabled=True), "rules + shipped ML gate"
+    else:
+        gate, label = MlGate.load(args.ml, enabled=True), f"rules + ML gate {args.ml}"
+    report = score(sources.load_split(args.split), placements, gate)
+    print(format_report(args.split, report, label))
     if args.json_out:
         args.json_out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     return 0

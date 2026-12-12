@@ -23,6 +23,9 @@ RULE_KILL_SWITCH_QUARANTINE = "RULE_KILL_SWITCH_QUARANTINE"
 # Tier 2 semantic LLM checker: additive only, both escalate to pause and never block or clear.
 RULE_LLM_SEMANTIC_FLAG = "RULE_LLM_SEMANTIC_FLAG"
 RULE_LLM_CHECKER_UNAVAILABLE = "RULE_LLM_CHECKER_UNAVAILABLE"
+# Escalate-only ML text gate: both pause for review, neither can block or clear.
+RULE_ML_INJECTION_SUSPECT = "RULE_ML_INJECTION_SUSPECT"
+RULE_ML_GATE_UNAVAILABLE = "RULE_ML_GATE_UNAVAILABLE"
 # Stateful cross-tool taint: an outbound sink in a session that already read private data and untrusted input.
 RULE_LETHAL_TRIFECTA = "RULE_LETHAL_TRIFECTA"
 
@@ -168,6 +171,18 @@ RULES: dict[str, RuleSpec] = {
         "pause_for_review",
         "medium",
         "Tier 2 semantic checker failed, timed out, or returned an invalid verdict",
+    ),
+    RULE_ML_INJECTION_SUSPECT: RuleSpec(
+        RULE_ML_INJECTION_SUSPECT,
+        "pause_for_review",
+        "high",
+        "ML text gate scored the text as injection-like phrasing that the deterministic rules missed",
+    ),
+    RULE_ML_GATE_UNAVAILABLE: RuleSpec(
+        RULE_ML_GATE_UNAVAILABLE,
+        "pause_for_review",
+        "medium",
+        "ML text gate weights are unreadable or scoring failed",
     ),
     RULE_LETHAL_TRIFECTA: RuleSpec(
         RULE_LETHAL_TRIFECTA,

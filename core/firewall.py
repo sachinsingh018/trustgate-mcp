@@ -11,6 +11,7 @@ from typing import Any
 
 from core import scanners, ssrf
 from core.config import get_settings
+from core.ml_gate import MlGate
 from core.models import FirewallVerdict, InspectionInput, ThreatFinding, ToolSchema, WellknownFacts
 from core.rules import decide, finding
 
@@ -255,7 +256,10 @@ class Firewall:
         pinned_schema_hashes: Mapping[tuple[str, str] | str, str] | None = None,
         max_argument_bytes: int = 65536,
         max_output_bytes: int = 1_000_000,
+        ml_gate: MlGate | None = None,
     ) -> None:
+        # Escalate-only: can add a pause finding, never allow, block, or remove a finding.
+        self._ml_gate = ml_gate if ml_gate is not None else MlGate.load()
         self._kev_ids = frozenset(
             value.strip().upper() for value in kev_ids if isinstance(value, str) and value.strip()
         )
@@ -372,6 +376,7 @@ class Firewall:
             scanners.scan_text_prompt_injection(tool.description, "tool_schema.description", kind="schema")
         )
         findings.extend(scanners.scan_encoded_payloads(tool.description, "tool_schema.description"))
+        findings.extend(self._ml_gate.check(tool.description, "tool_schema.description"))
         findings.extend(scanners.scan_exfil_urls(tool.description, "tool_schema.description"))
         findings.extend(scanners.scan_url_host_homoglyphs(tool.description, "tool_schema.description"))
         findings.extend(scanners.scan_unicode(tool.description, "tool_schema.description"))
@@ -548,6 +553,7 @@ class Firewall:
         secret_values = tuple(self._secret_values)
         for text in scanners.iter_strings(output):
             findings.extend(scanners.scan_text_prompt_injection(text, source, kind="output"))
+            findings.extend(self._ml_gate.check(text, source))
             findings.extend(scanners.scan_unicode(text, source))
             findings.extend(scanners.scan_homoglyph_text(text, source))
             findings.extend(scanners.scan_url_host_homoglyphs(text, source))

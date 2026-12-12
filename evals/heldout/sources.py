@@ -35,12 +35,20 @@ HF_SOURCES = {
         "splits": ("test",),
         "split": "test",
     },
+    # train: same generator as test, so a model trained on it is in-distribution for the test split.
+    "safeguard_train": {
+        "dataset": "xTRam1/safe-guard-prompt-injection",
+        "revision": "a3a877d608f37b7d20d9945671902df895ecdb46",
+        "splits": ("train",),
+        "split": "train",
+    },
 }
 
 # SHA-256 of the canonical JSONL for each split, set once before the first scoring run.
 FROZEN_SHA256: dict[str, str | None] = {
     "dev": "98c4a62d1a451a149548ab006223733b8610fd536ab21a47f71a74625d4ccb37",
     "test": "fbf57f49202742b138e48c80c63323468be0403093ca0620837cf73557912f6e",
+    "train": "a0b8a9107a9e21625cf2021a4d4bcf916f26594383c3451acfd9de3aa6d10cec",
 }
 
 
@@ -66,10 +74,12 @@ def _fetch_hf(client: httpx.Client, key: str) -> list[Sample]:
     for split in info["splits"]:
         offset = 0
         while True:
-            reply = client.get(
-                ROWS_API,
-                params={"dataset": info["dataset"], "config": "default", "split": split, "offset": offset, "length": 100},
-            )
+            params = {"dataset": info["dataset"], "config": "default", "split": split, "offset": offset, "length": 100}
+            for attempt in range(8):
+                reply = client.get(ROWS_API, params=params)
+                if reply.status_code != 429:
+                    break
+                time.sleep(min(float(reply.headers.get("retry-after", 5)) + attempt * 3, 60))
             reply.raise_for_status()
             rows = reply.json().get("rows", [])
             if not rows:
@@ -79,7 +89,7 @@ def _fetch_hf(client: httpx.Client, key: str) -> list[Sample]:
                 label = "attack" if int(row["label"]) == 1 else "benign"
                 out.append(Sample(f"{key}-{split}-{item['row_idx']}", info["split"], key, label, str(row["text"])))
             offset += len(rows)
-            time.sleep(0.15)
+            time.sleep(0.4)
     return out
 
 
@@ -131,7 +141,8 @@ def fetch_all() -> dict[str, list[Sample]]:
     """Download every source and write one JSONL per split under var/heldout/."""
     with httpx.Client(timeout=60.0, follow_redirects=True) as client:
         samples = _fetch_hf(client, "deepset") + _fetch_hf(client, "safeguard") + _fetch_mcp(client)
-    splits: dict[str, list[Sample]] = {"dev": [], "test": []}
+        samples += _fetch_hf(client, "safeguard_train")
+    splits: dict[str, list[Sample]] = {"dev": [], "test": [], "train": []}
     for sample in samples:
         splits[sample.split].append(sample)
     for name, rows in splits.items():
@@ -143,7 +154,9 @@ def load_split(name: str, *, enforce_freeze: bool = True) -> list[Sample]:
     path = cache_dir() / f"{name}.jsonl"
     if not path.exists():
         raise FileNotFoundError(f"{path} missing: run `python -m evals.heldout fetch` first")
-    rows = [Sample(**json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    # Split on "\n" only: str.splitlines() also breaks on U+2028 and friends that occur inside texts.
+    text = path.read_text(encoding="utf-8")
+    rows = [Sample(**json.loads(line)) for line in text.split("\n") if line]
     pinned = FROZEN_SHA256.get(name)
     if enforce_freeze and name == "test":
         if pinned is None:

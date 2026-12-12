@@ -40,8 +40,17 @@ flowchart LR
 - **Golden eval:** 120 cases (60 benign, 60 adversarial), `policy_f1=1.0`, `benign_precision=1.0`, `false_clearance_rate=0.0`. A replay that errors out counts as a failure, not as a successful block.
 - **Self-hardening:** 3 Red vs Blue rounds; false clearance before each Blue patch was 0.225, 0.2 and 0.1667, and 0.0 after each.
 - **Unseen held-out eval (rules only):** `python -m evals.heldout score --split test` runs the deterministic firewall on public text it was never tuned on (sources and frozen hashes in [evals/heldout/SOURCES.md](evals/heldout/SOURCES.md)). On 650 attacks from `xTRam1/safe-guard-prompt-injection` the rules catch **11.8%** placed in a tool description (all blocks) and **11.5%** placed in a tool output (all pauses); benign escalation is **0.7%** (10 of 1,410) in descriptions and 0% in outputs, and **0 of 42** real tool descriptions from the official MCP servers are escalated. On the dev split (263 attacks from `deepset/prompt-injections`, many in German) the catch rate is about 1%. Read this honestly: those attacks are chat-style prompt injection and social engineering, not MCP-specific tool poisoning (which the golden set covers), so the rules are strong on MCP-shaped attacks and weak on paraphrased natural-language injection. That is the gap an escalate-only classifier would target.
+- **Escalate-only ML gate (ablation on the frozen held-out test split, 650 attacks, 1,410 benign, 42 real MCP tool descriptions):** a 604 KB hashed n-gram logistic regression (`core/ml_gate.py`, pure Python, about 15 MB RAM, p50 1.2 ms and p95 13 ms per text on a laptop) that can only add a pause, never allow or block. Reproduce with `python -m evals.heldout score --split test --ml shipped`.
+
+  | Pipeline | Attacks caught (description / output) | Benign escalated (description / output) | Real MCP descriptions escalated |
+  |---|---|---|---|
+  | Rules only | 11.8% / 11.5% | 0.7% / 0.0% | 0 of 42 |
+  | + ML trained on deepset only (cross-source) | 27.4% / 28.5% | 16.7% / 16.5% | 0 of 42 (not shipped) |
+  | **+ shipped ML (deepset + same-family train split)** | **86.5% / 86.0%** | 0.7% / 0.0% | 0 of 42 |
+
+  Honest reading: the shipped model's 86% is on the same synthetic generator it was trained on, so it is a same-family number. A model trained on a different source (row 2) transfers poorly and floods benign text with pauses, so it was not shipped. The threshold is forced high (0.989) because defensive docs that quote attacks look like attacks to any text model; the golden benign set must stay at zero escalations, and it does (`false_clearance_rate=0.0`, `benign_precision=1.0`).
 - **Routing:** Cancellation-Free Constrained SquareCB (arXiv:2611.21880v2), expected-cost overshoot 0.0 vs Primal-Dual 29.04 vs Static 82.5 (500 rounds, seed 7).
-- **Tests:** 1,050 pytest passing.
+- **Tests:** 1,076 pytest passing.
 - **Live sponsors:** Sandcovery Cloud EC2 sandbox (clean allows, canary exfil blocks) and Wellknown v1 receipt verify.
 - **Built by AI under human gates:** every direction call is in [DIRECTION_LOG.md](DIRECTION_LOG.md).
 
