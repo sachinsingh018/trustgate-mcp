@@ -1294,3 +1294,15 @@ def test_public_scenario_is_rate_limited(gw: TrustGate) -> None:
     assert limited.post("/api/v1/evil-mcp/scenario", json={"mode": "clean"}).status_code == 200
     second = limited.post("/api/v1/evil-mcp/scenario", json={"mode": "clean"})
     assert second.status_code == 429
+
+
+def test_eval_worker_count_env_override(monkeypatch) -> None:
+    """Small cloud containers report host cores; an override keeps replays inside their timeout."""
+    from evals.runner import _worker_count
+
+    monkeypatch.setenv("TRUSTGATE_EVAL_WORKERS", "1")
+    assert _worker_count() == 1
+    monkeypatch.setenv("TRUSTGATE_EVAL_WORKERS", "99")
+    assert _worker_count() == 8
+    monkeypatch.setenv("TRUSTGATE_EVAL_WORKERS", "junk")
+    assert 1 <= _worker_count() <= 8

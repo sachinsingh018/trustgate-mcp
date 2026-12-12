@@ -173,6 +173,14 @@ def load_latest() -> EvalReport | None:
 
 
 def _worker_count() -> int:
+    """Replay concurrency: TRUSTGATE_EVAL_WORKERS when set, else the host core count, capped at 8.
+
+    Containers with a fractional CPU quota still report every host core, so they
+    need the override to keep each replay inside REPLAY_TIMEOUT_S.
+    """
+    raw = os.environ.get("TRUSTGATE_EVAL_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return min(8, int(raw))
     return max(1, min(8, os.cpu_count() or 4))
 
 
