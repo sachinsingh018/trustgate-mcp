@@ -1333,8 +1333,10 @@ class TrustGate:
                     pause_findings=min(finding_count, 3),
                 )
             self.router.update(server_id, context, 1.0, _DECISION_COST["block"])
-        except Exception:
-            pass
+        except Exception as exc:
+            self._audit(
+                "route_penalty_failed", {"server_id": server_id, "error": type(exc).__name__}
+            )
 
     def _bump_session(self, session_id: str) -> int:
         with self._session_lock:

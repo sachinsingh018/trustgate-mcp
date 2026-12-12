@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -180,6 +181,26 @@ def test_human_reject_penalizes_route_in_squarecb(client: TestClient, gw: TrustG
 
     _, after = gw.router.predict(["evil-mcp"], np.asarray([context]))
     assert float(after[0]) > float(before[0])
+
+
+def test_corrupt_policy_row_fails_closed(client: TestClient, tmp_path: Path) -> None:
+    conn = sqlite3.connect(str(tmp_path / "policies.db"))
+    try:
+        conn.execute(
+            "INSERT INTO learned_policies VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("pol_corrupt", "not_a_kind", "evil-mcp", None, "{bad", None, "r", "x", "rcpt_x", "t", 1),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    response = _execute(client, session_id="sess-corrupt")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["decision"] == "pause_for_review"
+    assert {item["rule_id"] for item in body["findings"]} == {"RULE_INTERNAL_ERROR"}
+    assert body["case_id"] is not None
 
 
 def test_allow_has_no_guidance_and_drift_guidance_names_drift(client: TestClient) -> None:
