@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -27,6 +28,20 @@ import httpx
 from core.egress import EgressProxy
 from sandbox.base import SandboxSpec
 from sandbox.sandcovery import _RemoteRunner, remote_id, validated_env
+
+# BoxLite allows 6 box image pulls per 60 s per organization and answers 429 with
+# Retry-After. One short wait beats a paused verdict; longer waits still fail closed.
+MAX_RATE_LIMIT_WAIT_SECONDS = 30.0
+
+
+def _short_retry_after(exc: httpx.HTTPStatusError) -> float | None:
+    if exc.response.status_code != 429:
+        return None
+    try:
+        wait = float(exc.response.headers.get("retry-after", ""))
+    except ValueError:
+        return None
+    return wait if 0 <= wait <= MAX_RATE_LIMIT_WAIT_SECONDS else None
 
 __all__ = ["BoxLiteRunner", "DEFAULT_BOXLITE_BASE_URL", "DEFAULT_VM_IMAGE"]
 
@@ -132,13 +147,15 @@ class BoxLiteRunner(_RemoteRunner):
 
     def _create(self, proxy: EgressProxy, spec: SandboxSpec) -> str:
         boxes = self._boxes_url(self._resolve_prefix(proxy))
-        data = self._call(
-            proxy,
-            "POST",
-            boxes,
-            body=self.create_body(spec),
-            headers={"Idempotency-Key": str(uuid.uuid4())},
-        )
+        body = self.create_body(spec)
+        try:
+            data = self._call(proxy, "POST", boxes, body=body, headers={"Idempotency-Key": str(uuid.uuid4())})
+        except httpx.HTTPStatusError as exc:
+            wait = _short_retry_after(exc)
+            if wait is None:
+                raise
+            time.sleep(wait)
+            data = self._call(proxy, "POST", boxes, body=body, headers={"Idempotency-Key": str(uuid.uuid4())})
         if not isinstance(data, dict):
             raise ValueError("create reply is not a JSON object")
         return f"{boxes}/{remote_id(data.get('box_id'), 'box id')}"

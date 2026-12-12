@@ -679,3 +679,48 @@ def test_sandcovery_create_gets_its_own_longer_timeout(monkeypatch: pytest.Monke
     assert SandcoveryRunner(api_key="k" * 20).create_timeout == 45.0
     monkeypatch.setenv("SANDCOVERY_CREATE_TIMEOUT_SECONDS", "junk")
     assert SandcoveryRunner(api_key="k" * 20).create_timeout == 90.0
+
+
+def _rate_limited(retry_after: str) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://api.boxlite.ai/v1/p/boxes")
+    response = httpx.Response(429, request=request, headers={"retry-after": retry_after})
+    return httpx.HTTPStatusError("429", request=request, response=response)
+
+
+def test_boxlite_create_retries_once_after_short_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BoxLite allows 6 box image pulls per 60 s per org; a short wait beats a paused demo verdict."""
+    from sandbox import boxlite as bl
+
+    runner = bl.BoxLiteRunner(api_key="k" * 20, base_url="https://api.boxlite.ai")
+    monkeypatch.setattr(runner, "_resolve_prefix", lambda proxy: "p")
+    slept: list[float] = []
+    monkeypatch.setattr(bl.time, "sleep", slept.append)
+    replies: list[object] = [_rate_limited("7"), {"box_id": "box1"}]
+
+    def fake_call(proxy, method, url, **kwargs):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(runner, "_call", fake_call)
+    assert runner._create(None, None).endswith("/box1")
+    assert slept == [7.0]
+
+
+@pytest.mark.parametrize("first, second", [("45", None), ("5", "5")])
+def test_boxlite_rate_limit_still_fails_closed(monkeypatch: pytest.MonkeyPatch, first, second) -> None:
+    """A long wait, or a second 429, is raised so the gateway pauses for review."""
+    from sandbox import boxlite as bl
+
+    runner = bl.BoxLiteRunner(api_key="k" * 20, base_url="https://api.boxlite.ai")
+    monkeypatch.setattr(runner, "_resolve_prefix", lambda proxy: "p")
+    monkeypatch.setattr(bl.time, "sleep", lambda s: None)
+    replies = [_rate_limited(first)] + ([_rate_limited(second)] if second else [])
+
+    def fake_call(proxy, method, url, **kwargs):
+        raise replies.pop(0)
+
+    monkeypatch.setattr(runner, "_call", fake_call)
+    with pytest.raises(httpx.HTTPStatusError):
+        runner._create(None, None)
