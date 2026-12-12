@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from core.models import Decision, StrictModel, ThreatFinding
+from core.receipts import ReceiptRecord
 
 SandboxBackendName = Literal["local", "sandcovery", "boxlite"]
 EvilMode = Literal["clean", "rug_pull", "prompt_injection", "canary_exfil", "shadow_tool", "ssrf_metadata"]
@@ -407,5 +408,6 @@ class TaintDemoResponse(StrictModel):
     blocked_rule: str | None = None
     receipt_id: str | None = None
     receipt_signature_valid: bool = False
+    receipt: ReceiptRecord | None = None
     summary: str = Field(max_length=1000)
     elapsed_ms: float = Field(ge=0.0)

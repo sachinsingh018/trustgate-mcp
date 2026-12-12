@@ -1101,6 +1101,11 @@ components:
         receipt_signature_valid:
           type: boolean
           default: false
+        receipt:
+          description: Full signed Ed25519 receipt for the final (blocked) step, verifiable offline against its embedded public key.
+          oneOf:
+            - $ref: "#/components/schemas/ReceiptRecord"
+            - type: "null"
         summary:
           type: string
           maxLength: 1000

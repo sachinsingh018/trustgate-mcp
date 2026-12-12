@@ -149,6 +149,20 @@ def test_demo_runs_the_kill_chain_and_blocks_step_three(gateway: TrustGate) -> N
     assert "Step 3 BLOCKED" in result.summary
 
 
+def test_demo_api_returns_signed_receipt_that_verifies_against_its_payload(gateway: TrustGate) -> None:
+    from fastapi.testclient import TestClient
+
+    from core.receipts import ReceiptRecord, verify_receipt_record
+
+    body = TestClient(_api_app(gateway)).post("/api/v1/taint/demo").json()
+    record = ReceiptRecord.model_validate(body["receipt"])
+    assert record.receipt_id == body["receipt_id"]
+    assert record.outcome == "block"
+    assert verify_receipt_record(record) is True
+    # Any tampering with the signed payload must break verification.
+    assert verify_receipt_record(record.model_copy(update={"outcome": "allow"})) is False
+
+
 def _api_app(gateway: TrustGate) -> Any:
     pytest.importorskip("agent.race")
     from api.app import create_app

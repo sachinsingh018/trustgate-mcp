@@ -208,7 +208,9 @@ def run_lethal_trifecta_demo(gateway: TrustGate) -> TaintDemoResponse:
     final = nodes[-1]
     blocked_rule = RULE_LETHAL_TRIFECTA if RULE_LETHAL_TRIFECTA in final.rule_ids else None
     receipt_signature_valid = False
+    receipt = None
     if final.receipt_id is not None:
+        receipt = gateway.get_receipt(final.receipt_id)
         receipt_signature_valid = gateway.verify_receipt(final.receipt_id).signature_valid
     return TaintDemoResponse(
         session_id=session_id,
@@ -217,6 +219,7 @@ def run_lethal_trifecta_demo(gateway: TrustGate) -> TaintDemoResponse:
         blocked_rule=blocked_rule,
         receipt_id=final.receipt_id,
         receipt_signature_valid=receipt_signature_valid,
+        receipt=receipt,
         summary=_summary(nodes),
         elapsed_ms=(time.perf_counter() - started) * 1000.0,
     )

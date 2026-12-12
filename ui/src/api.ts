@@ -381,6 +381,7 @@ export interface TaintDemoResponse {
   blocked_rule?: string | null;
   receipt_id?: string | null;
   receipt_signature_valid?: boolean;
+  receipt?: ReceiptRecord | null;
   summary: string;
   elapsed_ms: number;
 }
