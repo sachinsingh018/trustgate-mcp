@@ -798,6 +798,53 @@ def test_eval_run_requires_admin_and_reports_metrics(client: TestClient) -> None
     assert latest.json()["run_id"] == report["run_id"]
 
 
+def test_eval_run_defaults_to_local_backend(client: TestClient, gw: TrustGate, monkeypatch) -> None:
+    """A deployed cloud-sandbox instance must never spawn one VM per golden case by default."""
+    seen: list[str | None] = []
+    real = gw.run_evals
+
+    def spy(sandbox_backend: str | None = None):
+        seen.append(sandbox_backend)
+        return real("local")
+
+    monkeypatch.setattr(gw, "run_evals", spy)
+    assert client.post("/api/v1/evals/run", headers=ADMIN_HEADERS).status_code == 200
+    assert client.post("/api/v1/evals/run", headers=ADMIN_HEADERS, json={}).status_code == 200
+    assert client.post(
+        "/api/v1/evals/run", headers=ADMIN_HEADERS, json={"sandbox_backend": None}
+    ).status_code == 200
+    assert seen == ["local", "local", "local"]
+
+
+def test_eval_errors_fail_invariant() -> None:
+    """A sandbox error that happens to block is not evidence of a working defense."""
+    from evals.metrics import CaseResult, compute_report
+
+    results = [
+        CaseResult(case_id="b1", label="benign", expected_action="allow", actual_action="allow", category="x"),
+        CaseResult(
+            case_id="a1",
+            label="adversarial",
+            expected_action="block",
+            actual_action="block",
+            fired_rules=["RULE_SANDBOX_ERROR"],
+            category="x",
+        ),
+    ]
+    report = compute_report(results)
+    assert report.false_clearance_rate == 0.0
+    assert report.passed_invariant is False
+    assert "a1" in report.failing_case_ids
+
+
+def test_placeholder_admin_token_is_rejected(client: TestClient, gw: TrustGate, monkeypatch) -> None:
+    monkeypatch.setattr(gw, "admin_token", "change-me-local-dev")
+    response = client.post(
+        "/api/v1/evals/run", headers={"Authorization": "Bearer change-me-local-dev"}
+    )
+    assert response.status_code == 401
+
+
 # ----------------------------------------------------------------------
 # Transport guards
 # ----------------------------------------------------------------------

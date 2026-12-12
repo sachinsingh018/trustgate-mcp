@@ -66,6 +66,8 @@ MAX_BODY_BYTES = 256 * 1024
 UI_DIST_DEFAULT = Path(__file__).resolve().parent.parent / "ui" / "dist"
 DIRECTION_LOG_DEFAULT = Path(PROJECT_ROOT) / "DIRECTION_LOG.md"
 CORS_ALLOW_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+RATE_LIMITED = {429: {"description": "Rate limit exceeded"}}
+ADMIN_ERRORS = {401: {"description": "Invalid or missing admin token"}, **RATE_LIMITED}
 
 
 class QueueListResponse(StrictModel):
@@ -213,13 +215,19 @@ def create_app(
         except IntelUnavailable as exc:
             raise HTTPException(status_code=503, detail="live discovery unavailable") from exc
 
-    @app.post("/api/v1/execute", response_model=ExecuteResponse)
+    @app.post(
+        "/api/v1/execute",
+        response_model=ExecuteResponse,
+        responses=RATE_LIMITED,
+        dependencies=[Depends(rate_limit("execute"))],
+    )
     def execute(payload: ExecuteRequest) -> ExecuteResponse:
         return gateway.execute(payload)
 
     @app.get(
         "/api/v1/queue",
         response_model=QueueListResponse,
+        responses=RATE_LIMITED,
         dependencies=[Depends(rate_limit("queue"))],
     )
     def list_queue(status: QueueStatusFilter = Query(default="pending")) -> QueueListResponse:
@@ -228,6 +236,7 @@ def create_app(
     @app.post(
         "/api/v1/queue/{case_id}/decision",
         response_model=QueueCase,
+        responses={**ADMIN_ERRORS, 404: {"description": "Case not found"}, 409: {"description": "Decision conflict"}},
         dependencies=[Depends(rate_limit("admin"))],
     )
     def decide_case(
@@ -249,6 +258,7 @@ def create_app(
     @app.post(
         "/api/v1/evil-mcp/mode",
         response_model=EvilMcpModeState,
+        responses=ADMIN_ERRORS,
         dependencies=[Depends(rate_limit("admin"))],
     )
     def set_evil_mcp_mode(
@@ -260,6 +270,7 @@ def create_app(
     @app.post(
         "/api/v1/evil-mcp/scenario",
         response_model=ExecuteResponse,
+        responses=RATE_LIMITED,
         dependencies=[Depends(rate_limit("scenario"))],
     )
     def run_evil_mcp_scenario(payload: EvilMcpScenarioRequest) -> ExecuteResponse:
@@ -278,6 +289,7 @@ def create_app(
     @app.post(
         "/api/v1/race",
         response_model=RaceResponse,
+        responses=RATE_LIMITED,
         dependencies=[Depends(rate_limit("race"))],
     )
     def race(payload: RaceRequest | None = Body(default=None)) -> RaceResponse:
@@ -288,6 +300,7 @@ def create_app(
     @app.post(
         "/api/v1/taint/demo",
         response_model=TaintDemoResponse,
+        responses=RATE_LIMITED,
         dependencies=[Depends(rate_limit("taint_demo"))],
     )
     def taint_demo() -> TaintDemoResponse:
@@ -321,11 +334,12 @@ def create_app(
     @app.post(
         "/api/v1/evals/run",
         response_model=EvalReport,
+        responses=ADMIN_ERRORS,
         dependencies=[Depends(rate_limit("admin")), Depends(require_admin)],
     )
     def run_evals(payload: EvalRunRequest | None = Body(default=None)) -> EvalReport:
-        backend = payload.sandbox_backend if payload is not None else None
-        return gateway.run_evals(backend)
+        # Never provision a cloud sandbox per golden case without an explicit opt-in.
+        return gateway.run_evals((payload or EvalRunRequest()).sandbox_backend or "local")
 
     @app.get("/api/v1/evals/latest", response_model=EvalReport, responses={404: {"description": "No report available"}})
     def latest_eval() -> EvalReport:
@@ -356,6 +370,7 @@ def create_app(
     @app.post(
         "/api/v1/kill-switch",
         response_model=KillSwitchResponse,
+        responses=ADMIN_ERRORS,
         dependencies=[Depends(rate_limit("admin"))],
     )
     def kill_switch(
@@ -367,6 +382,7 @@ def create_app(
     @app.post(
         "/api/v1/audit-config",
         response_model=AuditConfigResponse,
+        responses=RATE_LIMITED,
         dependencies=[Depends(rate_limit("audit_config"))],
     )
     def audit_config(payload: AuditConfigRequest) -> AuditConfigResponse:
@@ -404,7 +420,7 @@ def create_app(
     @app.post(
         "/api/v1/agent/run",
         response_model=AgentRunResponse,
-        responses={503: {"description": "Live agent unavailable"}},
+        responses={**RATE_LIMITED, 503: {"description": "Live agent unavailable"}},
         dependencies=[Depends(rate_limit("agent"))],
     )
     def run_agent(payload: AgentRunRequest) -> AgentRunResponse:

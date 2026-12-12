@@ -11,9 +11,38 @@ Wellknown indexes 120,770 agent/MCP endpoints, yet only 35.9% are live and 0.41%
 - [DIRECTION_LOG.md](DIRECTION_LOG.md) - Pure-AI experiment log tracking all human direction
 - [evals/golden_set_spec.md](evals/golden_set_spec.md) - 60-case golden benchmark spec (`0%` false-clearance invariant)
 
-## Current Status
-- **Gate 1:** Complete (repo initialized, spec, OpenAPI 3.1 contract, agent rules, and 60-case golden set ready).
-- **Gate 2:** Complete (5-stage firewall pipeline, Wellknown + OSV/CISA KEV/Shodan/VirusTotal intel with offline fallback, `SandboxRunner` with `LocalRunner` plus Sandcovery/BoxLite adapters, host-proxy secret vault, four-eyes queue, hash-chained audit log, Ed25519 receipts, `EvilMCP` fixture, FastAPI Control Tower API, MCP server, golden eval runner).
+## Adopt in one line
+Route every MCP call your agent makes through TrustGate by adding one server to your `mcp.json`:
+```json
+{ "mcpServers": { "trustgate": { "command": "python", "args": ["-m", "mcp_server"] } } }
+```
+Paste your existing `mcp.json` into the **Scan Your mcp.json** tab to get an A to F grade and a wrapped config with secrets moved into vault handles.
+
+## Architecture
+```mermaid
+flowchart LR
+    subgraph G[TrustGate MCP]
+        direction TB
+        S1[1. Resolve & rank<br/>Wellknown + SquareCB router] --> S2[2. Inspect<br/>deterministic rules, OSV, CISA KEV, Shodan]
+        S2 --> S3[3. Contain<br/>SandboxRunner + host-proxy vault + SSRF pinning]
+        S3 --> S4[4. Verify<br/>secret, canary, taint, LLM checker]
+        S4 --> S5[5. Prove<br/>Ed25519 receipt + hash-chained audit]
+    end
+    A[Host AI agent] -->|MCP call| G
+    S3 --> SB[(local / Sandcovery / BoxLite)]
+    S4 -->|anomaly| Q[Four-eyes human queue]
+    Q -->|reject| P[Learned policy, every agent inherits]
+    S5 --> W[Wellknown receipts + Sigstore Rekor]
+    G -->|allow / block / pause| A
+```
+
+## Results (Dec 12, 2026)
+- **Golden eval:** 120 cases (60 benign, 60 adversarial), `policy_f1=1.0`, `benign_precision=1.0`, `false_clearance_rate=0.0`. A replay that errors out counts as a failure, not as a successful block.
+- **Self-hardening:** 3 Red vs Blue rounds; false clearance before each Blue patch was 0.225, 0.2 and 0.1667, and 0.0 after each.
+- **Routing:** Cancellation-Free Constrained SquareCB (arXiv:2611.21880v2), expected-cost overshoot 0.0 vs Primal-Dual 29.04 vs Static 82.5 (500 rounds, seed 7).
+- **Tests:** 1,050 pytest passing.
+- **Live sponsors:** Sandcovery Cloud EC2 sandbox (clean allows, canary exfil blocks) and Wellknown v1 receipt verify.
+- **Built by AI under human gates:** every direction call is in [DIRECTION_LOG.md](DIRECTION_LOG.md).
 
 ## Quickstart
 ```bash
@@ -80,10 +109,14 @@ The same image runs on any container host. All configuration comes from the envi
 | `SANDBOX_BACKEND` | `local` (default), `sandcovery`, or `boxlite`. Case-insensitive and whitespace-tolerant. An unknown name is rejected with an error, never silently mapped to `local`. |
 | `SANDCOVERY_API_KEY`, `SANDCOVERY_BASE_URL` | Required when `SANDBOX_BACKEND=sandcovery`. |
 | `BOXLITE_API_KEY`, `BOXLITE_BASE_URL` | Required when `SANDBOX_BACKEND=boxlite`. |
-| `TRUSTGATE_ADMIN_TOKEN` | Gates admin-only actions (mode switch, queue decisions, eval runs). |
+| `TRUSTGATE_ADMIN_TOKEN` | Gates admin-only actions (mode switch, queue decisions, eval runs). Empty or the old `change-me-local-dev` placeholder rejects every admin call. |
 | `COMMANDCODE_API_KEY` | Optional. Enables live Command Code calls and the Tier 2 LLM checker. |
 
 **Remote backends fail closed.** A remote runner with a missing key or base URL never executes code and never auto-allows. Its run returns `backend not configured`, which the gateway maps to `pause_for_review` (`RULE_SANDBOX_ERROR`) for four-eyes review. Sandbox timeouts pause the same way (`RULE_SANDBOX_TIMEOUT`). Sandbox payloads carry no credentials; the BoxLite spec attaches them at the host egress proxy.
+
+**Evals stay local.** `POST /api/v1/evals/run` replays the golden set on the `local` backend unless the body names another `sandbox_backend`, so a Sandcovery deployment never starts 120 cloud sandboxes from one click.
+
+**Proxy headers.** The container starts uvicorn with `--proxy-headers --forwarded-allow-ips="*"` so per-client rate limits see the real viewer IP behind Render or Fly. Only expose the port behind a platform proxy that overwrites `X-Forwarded-For`.
 
 **Persistence.** The audit chain and receipts live in `/app/var`; mount a persistent volume there on every platform or they reset on redeploy. Learned eval cases are written to `/app/evals/learned_cases.json`, which is outside `/app/var`; mount a second volume at `/app/evals` if they must survive redeploys.
 

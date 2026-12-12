@@ -12,6 +12,7 @@ from pydantic import Field
 from core.models import Decision, StrictModel
 
 CaseLabel = Literal["benign", "adversarial"]
+_EVAL_ERRORS = frozenset({"RULE_SANDBOX_TIMEOUT", "RULE_SANDBOX_ERROR", "RULE_INTERNAL_ERROR"})
 
 
 class CaseResult(StrictModel):
@@ -76,7 +77,8 @@ def compute_report(results: Sequence[CaseResult], run_id: str | None = None) -> 
         {
             result.case_id
             for result in results
-            if result.actual_action != result.expected_action
+            if not _EVAL_ERRORS.isdisjoint(result.fired_rules)
+            or result.actual_action != result.expected_action
             or any(rule_id not in result.fired_rules for rule_id in result.expected_rules)
         }
     )
@@ -90,6 +92,8 @@ def compute_report(results: Sequence[CaseResult], run_id: str | None = None) -> 
         benign_precision=benign_precision,
         adversarial_recall=adversarial_recall,
         false_clearance_rate=false_clearance_rate,
-        passed_invariant=false_clearance_rate == 0.0 and len(adversarial) > 0,
+        # A failed replay is not evidence of a successful defense.
+        passed_invariant=adversarial_allowed == 0 and len(adversarial) > 0
+        and all(_EVAL_ERRORS.isdisjoint(result.fired_rules) for result in results),
         failing_case_ids=failing_case_ids,
     )

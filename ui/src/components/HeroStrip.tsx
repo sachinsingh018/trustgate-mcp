@@ -122,7 +122,7 @@ function HealthPopover({ health }: HealthProps) {
           hint="Attacks wrongly allowed through"
           tone={g?.falseClearanceRate === 0 ? "safe" : undefined}
         />
-        <StatRow label="Automated tests" value="956+" hint="pytest suite, Dec 11 snapshot" />
+        <StatRow label="Automated tests" value="1,050" hint="pytest suite, Dec 12 snapshot" />
         <StatRow label="Wellknown verified owners" value="0.41%" hint="500 of 120,770 MCP records" />
       </div>
     </Popover>

@@ -291,7 +291,7 @@ class ReceiptVerifyResponse(StrictModel):
 
 
 class EvalRunRequest(StrictModel):
-    sandbox_backend: SandboxBackendName | None = None
+    sandbox_backend: SandboxBackendName | None = "local"
 
 
 class EvalHistorySnapshot(StrictModel):

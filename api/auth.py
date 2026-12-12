@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-BEARER_SCHEME = "bearer"
+_bearer = HTTPBearer(scheme_name="BearerAuth", auto_error=False)
 
 
 def _unauthorized() -> HTTPException:
@@ -30,26 +31,17 @@ def _expected_admin_token(request: Request) -> str:
     return token if isinstance(token, str) else ""
 
 
-def _presented_token(request: Request) -> str:
-    header = request.headers.get("authorization")
-    if not header:
-        raise _unauthorized()
-    scheme, separator, credentials = header.partition(" ")
-    credentials = credentials.strip()
-    if not separator or scheme.lower() != BEARER_SCHEME or not credentials:
-        raise _unauthorized()
-    return credentials
-
-
-def require_admin(request: Request) -> str:
+def require_admin(
+    request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(_bearer)
+) -> str:
     """FastAPI dependency: 401 unless a valid admin bearer token is presented.
 
     An empty configured token always rejects (fail closed).
     """
     expected = _expected_admin_token(request)
-    presented = _presented_token(request)
-    if not expected:
+    if credentials is None or not expected or expected == "change-me-local-dev":
         raise _unauthorized()
+    presented = credentials.credentials.strip()
     if not hmac.compare_digest(presented.encode("utf-8"), expected.encode("utf-8")):
         raise _unauthorized()
     return reviewer_identity(presented)

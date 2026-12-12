@@ -72,10 +72,17 @@ def _error_kind(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def _timed_out(exc: Exception) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in {408, 504}
+    cause = exc.__cause__ if isinstance(exc, EgressError) else exc
+    return isinstance(cause, (httpx.TimeoutException, TimeoutError))
+
+
 def remote_id(value: Any, what: str) -> str:
     """Validate a server-assigned id before it is placed in a URL path."""
 
-    if not isinstance(value, str) or not _REMOTE_ID.fullmatch(value):
+    if not isinstance(value, str) or value in {".", ".."} or not _REMOTE_ID.fullmatch(value):
         raise ValueError(f"{what} is missing or not path safe")
     return value
 
@@ -224,7 +231,7 @@ class _RemoteRunner(SandboxRunner):
         resource_url: str | None = None
         stage = "create"
         result: SandboxResult
-        cleanup_error: str | None = None
+        cleanup_error: Exception | None = None
         try:
             resource_url = self._create(proxy, spec)
             stage = "exec"
@@ -236,6 +243,7 @@ class _RemoteRunner(SandboxRunner):
             result = self._result(
                 ok=False,
                 duration_ms=_elapsed_ms(started),
+                timed_out=_timed_out(exc),
                 error=f"{self.name} backend error: {stage} {_error_kind(exc)}",
             )
         finally:
@@ -243,12 +251,16 @@ class _RemoteRunner(SandboxRunner):
                 try:
                     self._delete(proxy, resource_url)
                 except Exception as exc:
-                    cleanup_error = _error_kind(exc)
-                    _log.warning("%s sandbox cleanup failed: %s", self.name, cleanup_error)
+                    cleanup_error = exc
+                    _log.warning("%s sandbox cleanup failed: %s", self.name, _error_kind(exc))
         if cleanup_error is not None and result.ok:
             # Fail closed: a sandbox we could not destroy is an anomaly.
             return result.model_copy(
-                update={"ok": False, "error": f"{self.name} backend error: cleanup {cleanup_error}"}
+                update={
+                    "ok": False,
+                    "timed_out": _timed_out(cleanup_error),
+                    "error": f"{self.name} backend error: cleanup {_error_kind(cleanup_error)}",
+                }
             )
         return result
 
@@ -316,7 +328,7 @@ class SandcoveryRunner(_RemoteRunner):
     """Sandcovery cloud sandbox adapter (REST API v1).
 
     Lifecycle: `POST /sandboxes` (with `Idempotency-Key`, `slug`, `ttl_seconds`
-    and deny-all egress), `POST /sandboxes/{id}/exec`, then always
+    and optional egress policy), `POST /sandboxes/{id}/exec`, then always
     `DELETE /sandboxes/{id}`. The TTL is a second line of defense: Sandcovery
     destroys the sandbox even if the delete never arrives.
     """

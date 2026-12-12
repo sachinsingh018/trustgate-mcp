@@ -688,7 +688,6 @@ class TrustGate:
             self.dataset_path,
             sandbox_backend=backend,
         )
-        eval_runner.save_latest(report)
         self._audit(
             "eval_run",
             {
@@ -1062,7 +1061,7 @@ class TrustGate:
                     finding(
                         "RULE_SANDBOX_ERROR",
                         "sandbox",
-                        _short(result.error or "sandbox execution failed"),
+                        "sandbox execution failed; output withheld",
                     )
                 ],
             )
@@ -1246,7 +1245,7 @@ class TrustGate:
     def _internal_error(self, req: ExecuteRequest, exc: Exception) -> ExecuteResponse:
         """Convert an unexpected failure into a paused, queued, audited response."""
 
-        message = _short(self.vault.redact(str(exc)) or "internal error")
+        message = "internal execution error; output withheld"
         findings = [finding("RULE_INTERNAL_ERROR", "gateway", message)]
 
         case_id: str | None = None

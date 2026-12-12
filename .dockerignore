@@ -1,9 +1,8 @@
 .git
 .env
 .env.*
-!.env.example
-ui/.env
-ui/.env.*
+**/.env
+**/.env.*
 **/__pycache__
 *.pyc
 *.pyo
@@ -11,8 +10,10 @@ ui/.env.*
 .venv
 venv
 var
-*.db
-*.sqlite*
+**/*.db
+**/*.db-*
+**/*.sqlite*
+evals/learned_cases.json
 ui/node_modules
 ui/dist
 tests
