@@ -72,12 +72,14 @@ from core.schemas import (
     VaultTrace,
 )
 from core.ssrf import Resolver, SSRFBlocked, pin_url, system_resolver
+from core.taint import TaintStore, classify, trifecta_finding
 from core.vault import SecretVault, origin_of_url
 from evals import candidates as golden_candidates
 from evals import runner as eval_runner
 from evals.history import HISTORY_PATH
 from evals.metrics import EvalReport
 from evil_mcp import fixture as evil_mcp
+from evil_mcp import workspace
 from evil_mcp.modes import MODE_STATE, ModeState
 from intel.aggregator import ThreatIntelService
 from intel.kev import KevCatalog
@@ -298,12 +300,13 @@ class TrustGate:
         self._session_lock = threading.Lock()
         self._session_calls: dict[str, int] = {}
         self._pin_lock = threading.Lock()
-        self._pinned_schema_servers: set[str] = {evil_mcp.SERVER_ID}
+        self._pinned_schema_servers: set[str] = {evil_mcp.SERVER_ID, workspace.WORKSPACE_SERVER_ID}
 
         self.audit = AuditLedger(self.data_dir / "audit.db")
         self.queue = ReviewQueue(self.data_dir / "queue.db", self.audit)
         self.receipts = ReceiptStore(self.data_dir / "receipts.db")
         self.policies = PolicyStore(self.data_dir / "policies.db")
+        self.taints = TaintStore(self.data_dir / "taint.db")
         self.signer = signer or ReceiptSigner(self.settings.ed25519_private_key_b64 or None)
         self.vault = vault or SecretVault.from_env()
         self._register_host_only_secrets()
@@ -335,6 +338,8 @@ class TrustGate:
             self.firewall.register_secret_value(value)
         for tool in evil_mcp.baseline_tools():
             self.firewall.pin_schema(evil_mcp.SERVER_ID, tool)
+        for tool in workspace.list_tools():
+            self.firewall.pin_schema(workspace.WORKSPACE_SERVER_ID, tool)
         self._rekor = RekorVerifier(offline=self.offline)
         self.router = CancellationFreeSquareCBRouter(db_path=self.data_dir / "router.db")
 
@@ -731,6 +736,7 @@ class TrustGate:
             self.egress,
             self.receipts,
             self.policies,
+            self.taints,
             self.queue,
             self.audit,
         ):
@@ -824,6 +830,9 @@ class TrustGate:
             with _timed("owasp_rules_ms"):
                 findings.extend(self.firewall.pre_execution(inspection).findings)
         findings = _dedupe(findings)
+        taint = trifecta_finding(self.taints, req.session_id, req.tool_name)
+        if taint is not None:
+            findings.append(taint)
         if primary is None:
             return self._finalize(req, "pause_for_review", findings)
 
@@ -925,6 +934,8 @@ class TrustGate:
     ) -> tuple[WellknownFacts | None, list[ToolSchema], bool]:
         """Resolve the target server facts and advertised tool surface."""
 
+        if req.server_id == workspace.WORKSPACE_SERVER_ID:
+            return workspace.wellknown_facts(), workspace.list_tools(), True
         if req.server_id == evil_mcp.SERVER_ID:
             if fixture_mode is None:
                 return None, [], True
@@ -983,17 +994,21 @@ class TrustGate:
                     )
                 ],
             )
-        if fixture_mode is None:
-            raise _StopWithFindings(
-                "pause_for_review",
-                [
-                    finding(
-                        "RULE_INTERNAL_ERROR",
-                        "gateway",
-                        "fixture mode snapshot is unavailable",
-                    )
-                ],
-            )
+        if req.server_id == workspace.WORKSPACE_SERVER_ID:
+            target: dict[str, Any] = {"server": workspace.WORKSPACE_SERVER_ID}
+        else:
+            if fixture_mode is None:
+                raise _StopWithFindings(
+                    "pause_for_review",
+                    [
+                        finding(
+                            "RULE_INTERNAL_ERROR",
+                            "gateway",
+                            "fixture mode snapshot is unavailable",
+                        )
+                    ],
+                )
+            target = {"mode": fixture_mode}
 
         canary = self.vault.new_canary(req.session_id)
         _CALL.get().canary = canary
@@ -1003,7 +1018,7 @@ class TrustGate:
             module="evil_mcp.cli",
             stdin_json={
                 "op": "call",
-                "mode": fixture_mode,
+                **target,
                 "tool_name": req.tool_name,
                 "arguments": dict(req.arguments),
                 "canary": canary,
@@ -1122,6 +1137,31 @@ class TrustGate:
                 )
                 decision = "block"
                 rule_ids = sorted({item.rule_id for item in unique_findings})
+        label = classify(req.tool_name)
+        if label is not None:
+            try:
+                self.taints.record(req.session_id, label, req.server_id, req.tool_name, decision)
+            except Exception as exc:
+                self._audit(
+                    "taint_record_failed",
+                    {
+                        "session_id": req.session_id,
+                        "server_id": req.server_id,
+                        "tool_name": req.tool_name,
+                        "label": label,
+                        "error": type(exc).__name__,
+                    },
+                )
+                # Fail closed: an unrecorded taint could let a later sink slip past the trifecta gate.
+                if decision == "allow":
+                    unique_findings = _dedupe(
+                        [
+                            *unique_findings,
+                            finding("RULE_INTERNAL_ERROR", "taint_tracker", "taint could not be recorded"),
+                        ]
+                    )
+                    decision = "pause_for_review"
+                    rule_ids = sorted({item.rule_id for item in unique_findings})
         call = _CALL.get()
         if call.canary is not None:
             call.canary_bytes_leaked = _canary_bytes_leaked(call.canary, output, rule_ids)

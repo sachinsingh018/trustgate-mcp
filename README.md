@@ -52,6 +52,9 @@ The API allows CORS from `http://localhost:5173` and `http://127.0.0.1:5173` onl
 
 Admin token: admin-only actions (mode switch, queue decisions, eval runs) need `TRUSTGATE_ADMIN_TOKEN`. Enter it in the UI's token field; the browser keeps it in `sessionStorage` only, and production bundles start with the field blank. For local dev convenience you may set `VITE_DEMO_ADMIN_TOKEN` in `ui/.env.local`; the UI reads it only in dev builds, so production builds never include it. Do not commit `ui/.env.local`.
 
+- **Unprotected vs TrustGate race:** `POST /api/v1/race` (public, rate limited) takes `{"mode": "canary_exfil"}` or `{"mode": "rug_pull"}`, runs one fixed task against EvilMCP twice (raw, then through TrustGate), and returns both tracks with telemetry.
+- **Lethal Trifecta taint demo:** `POST /api/v1/taint/demo` (public, rate limited, no body) runs the stateful taint tracker over a three-step kill chain and returns each node's decision plus the final verdict.
+
 ## Deploy (Docker)
 
 A multi-stage build compiles the Control Tower UI on Node 20, then serves the API and the built UI from one non-root Python 3.12 container on port 8000.
@@ -62,6 +65,42 @@ docker run --rm -p 8000:8000 --env-file .env trustgate-mcp
 ```
 
 - Secrets are injected at runtime only. `.env` never enters the image (see `.dockerignore`); every key arrives through `--env-file` or `-e`.
-- `PORT` is honored (default `8000`), the container runs as user `trustgate` (uid 10001), and its healthcheck polls `/health`.
+- `PORT` is honored (default `8000`), the container runs as user `appuser` (uid 10001), and its healthcheck polls `/health`.
 - The audit chain and receipts live in `/app/var` (`TRUSTGATE_DATA_DIR`). Mount a volume to persist them across containers: `-v trustgate-var:/app/var`.
 - Without `COMMANDCODE_API_KEY`, `POST /api/v1/agent/run` (the demo host agent card) runs a labeled `offline_replay` trace. With a key, it makes live Command Code tool calls; `LLM_CHECKER_ENABLED` gates the Tier 2 semantic checker and defaults to on only when a key is configured.
+
+## Deploy & Cloud Migration (BoxLite Cloud / Sandcovery / Render / Fly.io)
+
+The same image runs on any container host. All configuration comes from the environment; no `.env` is baked into the image.
+
+| Variable | Purpose |
+|---|---|
+| `PORT` | Listen port. Default `8000`; empty, non-numeric, or out-of-range values fall back to `8000`. Render injects it; Fly.io expects `8000` via `--internal-port`. |
+| `TRUSTGATE_DATA_DIR` | Audit chain and receipts directory. The image sets `/app/var`; outside the image it defaults to `<project>/var`. |
+| `SANDBOX_BACKEND` | `local` (default), `sandcovery`, or `boxlite`. Case-insensitive and whitespace-tolerant. An unknown name is rejected with an error, never silently mapped to `local`. |
+| `SANDCOVERY_API_KEY`, `SANDCOVERY_BASE_URL` | Required when `SANDBOX_BACKEND=sandcovery`. |
+| `BOXLITE_API_KEY`, `BOXLITE_BASE_URL` | Required when `SANDBOX_BACKEND=boxlite`. |
+| `TRUSTGATE_ADMIN_TOKEN` | Gates admin-only actions (mode switch, queue decisions, eval runs). |
+| `COMMANDCODE_API_KEY` | Optional. Enables live Command Code calls and the Tier 2 LLM checker. |
+
+**Remote backends fail closed.** A remote runner with a missing key or base URL never executes code and never auto-allows. Its run returns `backend not configured`, which the gateway maps to `pause_for_review` (`RULE_SANDBOX_ERROR`) for four-eyes review. Sandbox timeouts pause the same way (`RULE_SANDBOX_TIMEOUT`). Sandbox payloads carry no credentials; the BoxLite spec attaches them at the host egress proxy.
+
+**Persistence.** The audit chain and receipts live in `/app/var`; mount a persistent volume there on every platform or they reset on redeploy. Learned eval cases are written to `/app/evals/learned_cases.json`, which is outside `/app/var`; mount a second volume at `/app/evals` if they must survive redeploys.
+
+**Render** (Docker web service):
+- New Web Service from this repo, Runtime `Docker`, Health Check Path `/health`. Render injects `PORT`; the container already binds to it.
+- Set the variables above in the dashboard as secret env vars, then add a persistent disk mounted at `/app/var` (disks require a paid instance type).
+
+**Fly.io**:
+```bash
+fly launch --name trustgate-mcp --internal-port 8000 --no-deploy
+fly volumes create trustgate_var --size 1 --region <region>
+fly secrets set TRUSTGATE_ADMIN_TOKEN=<token> SANDBOX_BACKEND=boxlite BOXLITE_API_KEY=<key> BOXLITE_BASE_URL=<url>
+fly deploy
+```
+Add this to the generated `fly.toml` so `/app/var` is backed by the volume. A Fly volume is pinned to one machine in one region, so keep the app to a single machine:
+```toml
+[mounts]
+  source = "trustgate_var"
+  destination = "/app/var"
+```

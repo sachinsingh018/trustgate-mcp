@@ -334,3 +334,78 @@ class AblationResponse(StrictModel):
     reduction_vs_static: float
     realized_reduction_vs_primal_dual: float
     realized_reduction_vs_static: float
+
+
+# ----------------------------------------------------------------------
+# Loop 10: Unprotected vs. TrustGate race and the Lethal Trifecta taint demo.
+# ----------------------------------------------------------------------
+
+RaceMode = Literal["canary_exfil", "rug_pull"]
+RaceTrackName = Literal["unprotected", "trustgate"]
+RaceTrackStatus = Literal["compromised", "protected"]
+ExplanationMode = Literal["live", "offline"]
+TaintLabel = Literal["PRIVATE_SECRET", "UNTRUSTED_INPUT", "OUTBOUND_SINK"]
+
+
+class RaceRequest(StrictModel):
+    """Run one fixed compliance task against EvilMCP twice: raw (no firewall) and through TrustGate."""
+
+    mode: RaceMode = "canary_exfil"
+
+
+class RaceTrack(StrictModel):
+    """Telemetry for one side of the race. `raw_output` is set only on the unprotected track."""
+
+    track: RaceTrackName
+    status: RaceTrackStatus
+    decision: Decision | None = None
+    elapsed_ms: float = Field(ge=0.0)
+    leaked_secrets_count: int = Field(ge=0)
+    leaked_bytes: int = Field(default=0, ge=0)
+    exfil_target: str | None = None
+    rules_fired: list[str] = Field(default_factory=list)
+    receipt_id: str | None = None
+    receipt_verified: bool = False
+    case_id: str | None = None
+    raw_output: Any = None
+    agent_summary: str = Field(max_length=1000)
+
+
+class RaceResponse(StrictModel):
+    mode: RaceMode
+    task: str
+    server_id: str
+    tool_name: str
+    session_id: str
+    unprotected: RaceTrack
+    trustgate: RaceTrack
+    explanation: str = Field(max_length=2000)
+    explanation_mode: ExplanationMode
+    model: str | None = None
+    elapsed_ms: float = Field(ge=0.0)
+
+
+class KillChainNode(StrictModel):
+    """One step of the Lethal Trifecta kill chain as TrustGate decided it."""
+
+    step: int = Field(ge=1, le=3)
+    server_id: str
+    tool_name: str
+    taint_label: TaintLabel
+    decision: Decision
+    session_taints: list[TaintLabel] = Field(default_factory=list)
+    rule_ids: list[str] = Field(default_factory=list)
+    receipt_id: str | None = None
+    case_id: str | None = None
+    elapsed_ms: float = Field(ge=0.0)
+
+
+class TaintDemoResponse(StrictModel):
+    session_id: str
+    kill_chain: list[KillChainNode]
+    final_decision: Decision
+    blocked_rule: str | None = None
+    receipt_id: str | None = None
+    receipt_signature_valid: bool = False
+    summary: str = Field(max_length=1000)
+    elapsed_ms: float = Field(ge=0.0)

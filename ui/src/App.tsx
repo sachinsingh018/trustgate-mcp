@@ -8,9 +8,12 @@ import QueueLedger from "./components/QueueLedger";
 import SmartRouter from "./components/SmartRouter";
 import RedBlueChart from "./components/RedBlueChart";
 import McpScanPanel from "./components/McpScanPanel";
-import { useDebouncedCallback, usePoll } from "./components/ui";
+import RaceCard from "./components/RaceCard";
+import TrifectaChain from "./components/TrifectaChain";
+import { SegmentedControl, useDebouncedCallback, usePoll, type SegmentOption } from "./components/ui";
 
 export type WorkspaceTab = "demo" | "scan" | "oversight" | "research";
+type DemoMode = "single" | "race" | "trifecta";
 
 interface TabDef {
   id: WorkspaceTab;
@@ -41,6 +44,12 @@ const TABS: readonly TabDef[] = [
   },
 ];
 
+const DEMO_MODES: readonly SegmentOption<DemoMode>[] = [
+  { value: "single", label: "Single Attack" },
+  { value: "race", label: "Unprotected vs. TrustGate Race" },
+  { value: "trifecta", label: "Lethal Trifecta Chain" },
+];
+
 /** Background badge polling is slow on purpose; tab panels poll their own data only while visible. */
 const PENDING_POLL_MS = 25000;
 /** Bursts of ledger changes (for example a 6-attack sweep) collapse into one refresh. */
@@ -62,6 +71,7 @@ export default function App() {
 function Shell() {
   const { token } = useAuth();
   const [ledgerTick, setLedgerTick] = useState(0);
+  const [demoMode, setDemoMode] = useState<DemoMode>("single");
   const [activeTab, setActiveTabState] = useState<WorkspaceTab>(tabFromHash);
   // Keep the tab in the URL hash so links and reloads land on the same section.
   const setActiveTab = useCallback((tab: WorkspaceTab) => {
@@ -114,7 +124,7 @@ function Shell() {
           <div
             role="tablist"
             aria-label="TrustGate sections"
-            className="flex gap-1 overflow-x-auto border-b border-ink-700/70"
+            className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-ink-700/70"
           >
             {TABS.map((tab, idx) => {
               const selected = activeTab === tab.id;
@@ -155,38 +165,72 @@ function Shell() {
         </div>
 
         <main id="main-content">
+          {/* Panels stay mounted so their state survives tab switches; hidden panels skip their own polling. */}
           <div
-            key={activeTab}
-            id={`tabpanel-${activeTab}`}
+            id="tabpanel-demo"
             role="tabpanel"
-            aria-labelledby={`tab-${activeTab}`}
+            aria-labelledby="tab-demo"
+            hidden={activeTab !== "demo"}
             className="tg-tab-panel"
           >
-          {activeTab === "demo" ? (
-            <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
-              <AttackPlayground
-                onLedgerChange={onLedgerChange}
-                onOpenQueue={onOpenQueue}
-                className="xl:col-span-7"
-              />
-              <AgentChatCard onLedgerChange={onLedgerChange} className="xl:col-span-5" />
+            <div className="flex flex-col gap-5">
+              <SegmentedControl label="Demo mode" options={DEMO_MODES} value={demoMode} onChange={setDemoMode} />
+              <div id="demo-mode-single" hidden={demoMode !== "single"}>
+                <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+                  <AttackPlayground
+                    onLedgerChange={onLedgerChange}
+                    onOpenQueue={onOpenQueue}
+                    className="xl:col-span-7"
+                  />
+                  <AgentChatCard onLedgerChange={onLedgerChange} className="xl:col-span-5" />
+                </div>
+              </div>
+              <div id="demo-mode-race" hidden={demoMode !== "race"}>
+                <RaceCard />
+              </div>
+              <div id="demo-mode-trifecta" hidden={demoMode !== "trifecta"}>
+                <TrifectaChain />
+              </div>
             </div>
-          ) : null}
-          {activeTab === "scan" ? <McpScanPanel /> : null}
-          {activeTab === "oversight" ? (
+          </div>
+
+          <div
+            id="tabpanel-scan"
+            role="tabpanel"
+            aria-labelledby="tab-scan"
+            hidden={activeTab !== "scan"}
+            className="tg-tab-panel"
+          >
+            <McpScanPanel />
+          </div>
+
+          <div
+            id="tabpanel-oversight"
+            role="tabpanel"
+            aria-labelledby="tab-oversight"
+            hidden={activeTab !== "oversight"}
+            className="tg-tab-panel"
+          >
             <QueueLedger
               token={token}
               ledgerTick={ledgerTick}
               onLedgerChange={onLedgerChange}
               pendingCount={pendingCount}
+              active={activeTab === "oversight"}
             />
-          ) : null}
-          {activeTab === "research" ? (
+          </div>
+
+          <div
+            id="tabpanel-research"
+            role="tabpanel"
+            aria-labelledby="tab-research"
+            hidden={activeTab !== "research"}
+            className="tg-tab-panel"
+          >
             <div className="flex flex-col gap-5">
-              <SmartRouter />
-              <RedBlueChart token={token} onLedgerChange={onLedgerChange} />
+              <SmartRouter active={activeTab === "research"} />
+              <RedBlueChart token={token} onLedgerChange={onLedgerChange} active={activeTab === "research"} />
             </div>
-          ) : null}
           </div>
         </main>
       </div>

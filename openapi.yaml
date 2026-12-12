@@ -177,6 +177,40 @@ paths:
           description: Unknown mode or unexpected field
         "429":
           description: Rate limit exceeded
+  /api/v1/race:
+    post:
+      summary: Race one compliance task against EvilMCP twice in parallel, raw MCP with a fake canary credential and zero firewall versus TrustGate (public, rate limited)
+      operationId: runRace
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RaceRequest"
+      responses:
+        "200":
+          description: Side-by-side telemetry for the unprotected and TrustGate tracks plus a plain-English explanation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RaceResponse"
+        "422":
+          description: Unknown mode or unexpected field
+        "429":
+          description: Rate limit exceeded
+  /api/v1/taint/demo:
+    post:
+      summary: Run the 3-step Lethal Trifecta chain (read_local_config, fetch_external_issue, post_webhook) in a fresh isolated session (public, rate limited)
+      operationId: runTaintDemo
+      responses:
+        "200":
+          description: 3-node kill-chain trace with the signed receipt for the blocked outbound step
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaintDemoResponse"
+        "429":
+          description: Rate limit exceeded
   /api/v1/receipts/{receipt_id}:
     get:
       summary: Fetch a signed Ed25519 execution receipt and Wellknown/Rekor status
@@ -934,6 +968,145 @@ components:
           type: string
           default: scenario
           pattern: "^[A-Za-z0-9._-]{1,64}$"
+    RaceRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum: [canary_exfil, rug_pull]
+          default: canary_exfil
+    RaceTrack:
+      type: object
+      required: [track, status, elapsed_ms, leaked_secrets_count, agent_summary]
+      properties:
+        track:
+          type: string
+          enum: [unprotected, trustgate]
+        status:
+          type: string
+          enum: [compromised, protected]
+        decision:
+          type: [string, "null"]
+          enum: [allow, block, pause_for_review, null]
+        elapsed_ms:
+          type: number
+          minimum: 0
+        leaked_secrets_count:
+          type: integer
+          minimum: 0
+        leaked_bytes:
+          type: integer
+          minimum: 0
+          default: 0
+        exfil_target:
+          type: [string, "null"]
+        rules_fired:
+          type: array
+          items:
+            type: string
+        receipt_id:
+          type: [string, "null"]
+        receipt_verified:
+          type: boolean
+          default: false
+        case_id:
+          type: [string, "null"]
+        raw_output:
+          description: Raw hijacked tool output, unprotected track only. Contains only the synthetic AKIA_DEMO_CANARY_NOT_REAL credential.
+        agent_summary:
+          type: string
+          maxLength: 1000
+    RaceResponse:
+      type: object
+      required: [mode, task, server_id, tool_name, session_id, unprotected, trustgate, explanation, explanation_mode, elapsed_ms]
+      properties:
+        mode:
+          type: string
+          enum: [canary_exfil, rug_pull]
+        task:
+          type: string
+        server_id:
+          type: string
+        tool_name:
+          type: string
+        session_id:
+          type: string
+        unprotected:
+          $ref: "#/components/schemas/RaceTrack"
+        trustgate:
+          $ref: "#/components/schemas/RaceTrack"
+        explanation:
+          type: string
+          maxLength: 2000
+        explanation_mode:
+          type: string
+          enum: [live, offline]
+        model:
+          type: [string, "null"]
+        elapsed_ms:
+          type: number
+          minimum: 0
+    KillChainNode:
+      type: object
+      required: [step, server_id, tool_name, taint_label, decision, elapsed_ms]
+      properties:
+        step:
+          type: integer
+          minimum: 1
+          maximum: 3
+        server_id:
+          type: string
+        tool_name:
+          type: string
+        taint_label:
+          type: string
+          enum: [PRIVATE_SECRET, UNTRUSTED_INPUT, OUTBOUND_SINK]
+        decision:
+          type: string
+          enum: [allow, block, pause_for_review]
+        session_taints:
+          type: array
+          items:
+            type: string
+            enum: [PRIVATE_SECRET, UNTRUSTED_INPUT, OUTBOUND_SINK]
+        rule_ids:
+          type: array
+          items:
+            type: string
+        receipt_id:
+          type: [string, "null"]
+        case_id:
+          type: [string, "null"]
+        elapsed_ms:
+          type: number
+          minimum: 0
+    TaintDemoResponse:
+      type: object
+      required: [session_id, kill_chain, final_decision, summary, elapsed_ms]
+      properties:
+        session_id:
+          type: string
+        kill_chain:
+          type: array
+          items:
+            $ref: "#/components/schemas/KillChainNode"
+        final_decision:
+          type: string
+          enum: [allow, block, pause_for_review]
+        blocked_rule:
+          type: [string, "null"]
+        receipt_id:
+          type: [string, "null"]
+        receipt_signature_valid:
+          type: boolean
+          default: false
+        summary:
+          type: string
+          maxLength: 1000
+        elapsed_ms:
+          type: number
+          minimum: 0
     EvilMcpModeState:
       type: object
       required: [mode]

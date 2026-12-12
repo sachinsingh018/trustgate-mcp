@@ -7,11 +7,12 @@ const RELATIVE_TICK_MS = 15000;
 
 interface LearnedPoliciesProps {
   ledgerTick: number;
+  active: boolean;
 }
 
-export default function LearnedPolicies({ ledgerTick }: LearnedPoliciesProps) {
+export default function LearnedPolicies({ ledgerTick, active }: LearnedPoliciesProps) {
   // Policies only change when the ledger does, so refresh on ledger ticks instead of polling.
-  const policies = usePoll((s) => api.policies(s), null, [ledgerTick]);
+  const policies = usePoll((s) => api.policies(s), null, [ledgerTick], active);
   const now = useNow(RELATIVE_TICK_MS);
   const list = policies.data?.policies ?? [];
   const empty = policies.data !== null && list.length === 0;

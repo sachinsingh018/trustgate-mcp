@@ -169,13 +169,15 @@ export default function RedBlueChart({
   token,
   onLedgerChange,
   className,
+  active,
 }: {
   token: string;
   onLedgerChange: () => void;
   className?: string;
+  active: boolean;
 }) {
-  const history = usePoll((signal) => notFoundAsNull(api.evalHistory(signal)), null);
-  const latest = usePoll((signal) => notFoundAsNull(api.latestEval(signal)), null);
+  const history = usePoll((signal) => notFoundAsNull(api.evalHistory(signal)), null, [], active);
+  const latest = usePoll((signal) => notFoundAsNull(api.latestEval(signal)), null, [], active);
   const series = useMemo(() => buildSeries(history.data?.snapshots ?? []), [history.data]);
 
   const [liveRun, setLiveRun] = useState<EvalReport | null>(null);

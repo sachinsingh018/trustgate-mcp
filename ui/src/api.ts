@@ -327,6 +327,64 @@ export interface AblationResponse {
   realized_reduction_vs_static: number;
 }
 
+export type RaceMode = "canary_exfil" | "rug_pull";
+export type TaintLabel = "PRIVATE_SECRET" | "UNTRUSTED_INPUT" | "OUTBOUND_SINK";
+
+export interface RaceTrack {
+  track: "unprotected" | "trustgate";
+  status: "compromised" | "protected";
+  decision?: Decision | null;
+  elapsed_ms: number;
+  leaked_secrets_count: number;
+  leaked_bytes?: number;
+  exfil_target?: string | null;
+  rules_fired?: string[];
+  receipt_id?: string | null;
+  receipt_verified?: boolean;
+  case_id?: string | null;
+  /** Unprotected track only; contains only the synthetic AKIA_DEMO_CANARY_NOT_REAL credential. */
+  raw_output?: unknown;
+  agent_summary: string;
+}
+
+export interface RaceResponse {
+  mode: RaceMode;
+  task: string;
+  server_id: string;
+  tool_name: string;
+  session_id: string;
+  unprotected: RaceTrack;
+  trustgate: RaceTrack;
+  explanation: string;
+  explanation_mode: "live" | "offline";
+  model?: string | null;
+  elapsed_ms: number;
+}
+
+export interface KillChainNode {
+  step: number;
+  server_id: string;
+  tool_name: string;
+  taint_label: TaintLabel;
+  decision: Decision;
+  session_taints?: TaintLabel[];
+  rule_ids?: string[];
+  receipt_id?: string | null;
+  case_id?: string | null;
+  elapsed_ms: number;
+}
+
+export interface TaintDemoResponse {
+  session_id: string;
+  kill_chain: KillChainNode[];
+  final_decision: Decision;
+  blocked_rule?: string | null;
+  receipt_id?: string | null;
+  receipt_signature_valid?: boolean;
+  summary: string;
+  elapsed_ms: number;
+}
+
 /** Non-2xx response. `status` is the HTTP code (0 for network failure). */
 export class ApiError extends Error {
   readonly status: number;
@@ -431,6 +489,10 @@ export const api = {
   directionLog: (signal?: AbortSignal) => request<DirectionLogResponse>("/api/v1/direction-log", { signal }),
   runAgent: (body: AgentRunRequest) =>
     request<AgentRunResponse>("/api/v1/agent/run", { method: "POST", body }),
+  /** Public: unprotected raw MCP vs TrustGate on the same EvilMCP call. */
+  runRace: (mode: RaceMode) => request<RaceResponse>("/api/v1/race", { method: "POST", body: { mode } }),
+  /** Public: 3-step Lethal Trifecta chain in a fresh isolated session. */
+  runTaintDemo: () => request<TaintDemoResponse>("/api/v1/taint/demo", { method: "POST" }),
 };
 
 const TOKEN_KEY = "trustgate.adminToken";

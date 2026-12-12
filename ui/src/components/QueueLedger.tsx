@@ -47,9 +47,11 @@ interface QueueLedgerProps {
   onLedgerChange: () => void;
   /** Shared pending count polled once by the app shell. */
   pendingCount: number | null;
+  /** False while the Oversight tab is hidden: no panel in this tree polls. */
+  active: boolean;
 }
 
-export default function QueueLedger({ token, ledgerTick, onLedgerChange, pendingCount }: QueueLedgerProps) {
+export default function QueueLedger({ token, ledgerTick, onLedgerChange, pendingCount, active }: QueueLedgerProps) {
   return (
     <div className="flex flex-col gap-5">
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
@@ -64,9 +66,10 @@ export default function QueueLedger({ token, ledgerTick, onLedgerChange, pending
               ledgerTick={ledgerTick}
               onLedgerChange={onLedgerChange}
               pendingCount={pendingCount}
+              active={active}
             />
           </Panel>
-          <LearnedPolicies ledgerTick={ledgerTick} />
+          <LearnedPolicies ledgerTick={ledgerTick} active={active} />
         </div>
         <Panel
           id="audit-ledger"
@@ -74,10 +77,10 @@ export default function QueueLedger({ token, ledgerTick, onLedgerChange, pending
           subtitle="Every allow, block and human decision, chained by SHA-256 so any edit is detectable."
           className="xl:col-span-5"
         >
-          <AuditSection ledgerTick={ledgerTick} />
+          <AuditSection ledgerTick={ledgerTick} active={active} />
         </Panel>
       </div>
-      <KillSwitchPanel token={token} ledgerTick={ledgerTick} onLedgerChange={onLedgerChange} />
+      <KillSwitchPanel token={token} ledgerTick={ledgerTick} onLedgerChange={onLedgerChange} active={active} />
     </div>
   );
 }
@@ -249,11 +252,12 @@ interface QueueSectionProps {
   ledgerTick: number;
   onLedgerChange: () => void;
   pendingCount: number | null;
+  active: boolean;
 }
 
-function QueueSection({ token, ledgerTick, onLedgerChange, pendingCount }: QueueSectionProps) {
+function QueueSection({ token, ledgerTick, onLedgerChange, pendingCount, active }: QueueSectionProps) {
   const [filter, setFilter] = useState<Filter>("pending");
-  const queue = usePoll((s) => api.listQueue(filter, s), QUEUE_POLL_MS, [ledgerTick, filter]);
+  const queue = usePoll((s) => api.listQueue(filter, s), QUEUE_POLL_MS, [ledgerTick, filter], active);
   const now = useNow(RELATIVE_TICK_MS);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [goldenToggles, setGoldenToggles] = useState<Record<string, boolean>>({});
@@ -513,8 +517,8 @@ function CaseCard({
   );
 }
 
-function AuditSection({ ledgerTick }: { ledgerTick: number }) {
-  const audit = usePoll((s) => api.audit(100, s), AUDIT_POLL_MS, [ledgerTick]);
+function AuditSection({ ledgerTick, active }: { ledgerTick: number; active: boolean }) {
+  const audit = usePoll((s) => api.audit(100, s), AUDIT_POLL_MS, [ledgerTick], active);
   const [showAll, setShowAll] = useState(false);
   const chain = useMemo(() => buildChain(audit.data?.entries ?? []), [audit.data]);
   const [verifying, setVerifying] = useState(false);

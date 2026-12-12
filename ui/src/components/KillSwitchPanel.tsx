@@ -14,6 +14,7 @@ interface KillSwitchPanelProps {
   token: string;
   ledgerTick: number;
   onLedgerChange: () => void;
+  active: boolean;
 }
 
 export default function KillSwitchPanel(props: KillSwitchPanelProps) {
@@ -42,9 +43,9 @@ export default function KillSwitchPanel(props: KillSwitchPanelProps) {
   );
 }
 
-function KillSwitchForm({ token, ledgerTick, onLedgerChange }: KillSwitchPanelProps) {
+function KillSwitchForm({ token, ledgerTick, onLedgerChange, active }: KillSwitchPanelProps) {
   // Server options load only once the danger zone is opened.
-  const queue = usePoll((s) => api.listQueue("all", s), null, [ledgerTick]);
+  const queue = usePoll((s) => api.listQueue("all", s), null, [ledgerTick], active);
   const [serverId, setServerId] = useState("");
   const [reason, setReason] = useState("");
   const [armed, setArmed] = useState(false);

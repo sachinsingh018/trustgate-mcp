@@ -1,7 +1,7 @@
 // Shared Mission Control primitives. Panels compose these; do not fork the palette.
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAuth } from "../auth";
-import type { Decision, Severity, ThreatFinding } from "../api";
+import { ApiError, errorMessage, type Decision, type Severity, type ThreatFinding } from "../api";
 
 export type Tone = "safe" | "pause" | "threat" | "signal" | "muted";
 
@@ -204,11 +204,89 @@ export function Stat(props: { label: string; value: ReactNode; tone?: Tone; hint
   );
 }
 
-/** Polls `load` every `intervalMs` and on `deps` change (`null` loads once per change). Aborts on unmount; skips ticks while the page is hidden. */
+export interface SegmentOption<T extends string> {
+  value: T;
+  label: string;
+}
+
+/** Quiet radio group for switching sibling views. Arrow keys and Home/End move and select; only the checked option sits in the tab order. */
+export function SegmentedControl<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+  disabled = false,
+  className,
+}: {
+  label: string;
+  options: readonly SegmentOption<T>[];
+  value: T;
+  onChange: (next: T) => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let next: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (idx + 1) % options.length;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (idx - 1 + options.length) % options.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = options.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    onChange(options[next].value);
+    refs.current[next]?.focus();
+  };
+  return (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      className={`inline-flex max-w-full flex-wrap self-start overflow-hidden rounded-md border border-ink-600 ${className ?? ""}`}
+    >
+      {options.map((option, idx) => {
+        const checked = option.value === value;
+        return (
+          <button
+            key={option.value}
+            ref={(el) => {
+              refs.current[idx] = el;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            tabIndex={checked ? 0 : -1}
+            disabled={disabled}
+            onClick={() => onChange(option.value)}
+            onKeyDown={(e) => onKeyDown(e, idx)}
+            className={`tg-press px-3 py-1.5 text-xs font-semibold tracking-wide focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-50 ${
+              checked ? "bg-signal/20 text-signal" : "bg-ink-800 text-ink-300 hover:text-ink-100"
+            }`}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Run-button errors: a rate-limit 429 gets a plain hint; every other failure keeps the API message. */
+export function runErrorMessage(err: unknown): string {
+  if (err instanceof ApiError && err.status === 429) {
+    return "Too many runs in a short time. Wait a few seconds and try again.";
+  }
+  return errorMessage(err);
+}
+
+/**
+ * Polls `load` every `intervalMs` and on `deps` change (`null` loads once per change). Aborts on unmount; skips ticks while the page is hidden.
+ * `enabled: false` pauses loading and polling entirely; data already loaded is kept, and enabling again reloads once.
+ */
 export function usePoll<T>(
   load: (signal: AbortSignal) => Promise<T>,
   intervalMs: number | null,
   deps: readonly unknown[] = [],
+  enabled = true,
 ): { data: T | null; error: unknown; loading: boolean; reload: () => void } {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -218,6 +296,7 @@ export function usePoll<T>(
   loadRef.current = load;
 
   useEffect(() => {
+    if (!enabled) return;
     const ctrl = new AbortController();
     let timer: number | undefined;
     const schedule = () => {
@@ -251,9 +330,15 @@ export function usePoll<T>(
       if (timer !== undefined) window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [intervalMs, nonce, ...deps]);
+  }, [intervalMs, nonce, enabled, ...deps]);
 
   return { data, error, loading, reload: useCallback(() => setNonce((n) => n + 1), []) };
+}
+
+/** Durations: sub-millisecond reads as "< 1 ms", under 10 ms keeps one decimal, larger values round to whole ms. */
+export function formatMs(value: number): string {
+  if (value < 1) return "< 1 ms";
+  return value < 10 ? `${value.toFixed(1)} ms` : `${Math.round(value)} ms`;
 }
 
 export function pct(value: number, digits = 1): string {

@@ -151,7 +151,7 @@ function CandidateCard({ rank, candidate, showDetails }: { rank: number; candida
   );
 }
 
-export default function SmartRouter({ className }: { className?: string }) {
+export default function SmartRouter({ className, active }: { className?: string; active: boolean }) {
   const [draft, setDraft] = useState(DEFAULT_NEED);
   const [query, setQuery] = useState<{ need: string }>({ need: DEFAULT_NEED });
   const [showDetails, setShowDetails] = useState(false);
@@ -165,6 +165,7 @@ export default function SmartRouter({ className }: { className?: string }) {
       ),
     null,
     [query],
+    active,
   );
 
   const runQuery = (need: string) => {
@@ -302,7 +303,7 @@ export default function SmartRouter({ className }: { className?: string }) {
         </div>
 
         <div className="border-t border-ink-700/70 pt-5 xl:col-span-5 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0">
-          <AblationChart showDetails={showDetails} />
+          <AblationChart showDetails={showDetails} active={active} />
         </div>
       </div>
     </Panel>

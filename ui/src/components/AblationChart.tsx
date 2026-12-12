@@ -32,6 +32,15 @@ const HONESTY_NOTE =
 
 const SQUARECB_PATTERN = /squarecb|cancellation/i;
 
+/** Display-only names; the API keeps the backend policy name. */
+const POLICY_LABELS: Readonly<Record<string, string>> = {
+  "Cancellation-Free SquareCB": "SquareCB (No-Cancel)",
+};
+
+function policyLabel(name: string): string {
+  return POLICY_LABELS[name] ?? name;
+}
+
 function policyColor(name: string): string {
   if (SQUARECB_PATTERN.test(name)) return EMERALD;
   if (/primal/i.test(name)) return AMBER;
@@ -77,8 +86,16 @@ function buildRows(data: AblationResponse, metric: Metric): ChartRow[] {
   });
 }
 
-export default function AblationChart({ className, showDetails = false }: { className?: string; showDetails?: boolean }) {
-  const { data, error } = usePoll((signal) => api.ablation(signal), null, []);
+export default function AblationChart({
+  className,
+  showDetails = false,
+  active,
+}: {
+  className?: string;
+  showDetails?: boolean;
+  active: boolean;
+}) {
+  const { data, error } = usePoll((signal) => api.ablation(signal), null, [], active);
   const [metric, setMetric] = useState<Metric>("expected");
 
   return (
@@ -149,7 +166,7 @@ function AblationBody({
             <li key={policy.name} className="min-w-0 rounded-md border border-ink-700 bg-ink-850 px-3 py-2">
               <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-ink-300">
                 <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} aria-hidden />
-                <span className="truncate" title={policy.name}>{policy.name}</span>
+                <span className="truncate" title={policyLabel(policy.name)}>{policyLabel(policy.name)}</span>
               </div>
               <div className="font-mono text-lg font-semibold leading-6" style={{ color }}>
                 {final === null ? "n/a" : final.toFixed(2)}
@@ -201,7 +218,7 @@ function AblationBody({
               key={policy.name}
               type="monotone"
               dataKey={`p${k}`}
-              name={policy.name}
+              name={policyLabel(policy.name)}
               stroke={policyColor(policy.name)}
               strokeWidth={SQUARECB_PATTERN.test(policy.name) ? 3.5 : 1.75}
               dot={false}
@@ -248,7 +265,7 @@ function AblationBody({
         <ul className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-ink-400">
           {data.policies.map((policy) => (
             <li key={policy.name}>
-              <span style={{ color: policyColor(policy.name) }}>{policy.name}</span> violation_ratio{" "}
+              <span style={{ color: policyColor(policy.name) }}>{policyLabel(policy.name)}</span> violation_ratio{" "}
               {policy.violation_ratio.toFixed(3)}
             </li>
           ))}

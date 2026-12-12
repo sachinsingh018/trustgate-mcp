@@ -15,11 +15,13 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agent.demo_agent import AgentUnavailable, DemoAgent
+from agent.race import run_race
 from api.auth import require_admin
 from api.ratelimit import SlidingWindowLimiter, rate_limit
 from core.audit import AuditEntry
 from core.config import PROJECT_ROOT, VERSION, load_host_environment
 from core.config_auditor import audit_mcp_config
+from core.taint import run_lethal_trifecta_demo
 from core.direction_log import load_direction_log
 from core.models import StrictModel
 from core.queue import QueueCase
@@ -44,10 +46,13 @@ from core.schemas import (
     PoliciesResponse,
     QueueDecisionRequest,
     QueueStatusFilter,
+    RaceRequest,
+    RaceResponse,
     ReceiptVerifyRequest,
     ReceiptVerifyResponse,
     ResolveRequest,
     ResolveResponse,
+    TaintDemoResponse,
 )
 from core.server_card import build_server_card
 from evals.metrics import EvalReport
@@ -269,6 +274,25 @@ def create_app(
                     session_id=payload.session_id,
                 )
             )
+
+    @app.post(
+        "/api/v1/race",
+        response_model=RaceResponse,
+        dependencies=[Depends(rate_limit("race"))],
+    )
+    def race(payload: RaceRequest | None = Body(default=None)) -> RaceResponse:
+        # Public on purpose: the unprotected track calls the in-process fixture with a fake canary only,
+        # and the protected track borrows the mode per request (ContextVar), so judges never collide.
+        return run_race(gateway, payload or RaceRequest())
+
+    @app.post(
+        "/api/v1/taint/demo",
+        response_model=TaintDemoResponse,
+        dependencies=[Depends(rate_limit("taint_demo"))],
+    )
+    def taint_demo() -> TaintDemoResponse:
+        # Public on purpose: a fresh isolated session runs three fixed calls on the synthetic workspace fixture.
+        return run_lethal_trifecta_demo(gateway)
 
     @app.post("/api/v1/receipts/verify", response_model=ReceiptVerifyResponse)
     def verify_receipt(payload: ReceiptVerifyRequest) -> ReceiptVerifyResponse:

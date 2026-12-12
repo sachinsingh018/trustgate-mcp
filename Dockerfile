@@ -15,6 +15,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     TRUSTGATE_DATA_DIR=/app/var \
+    SANDBOX_BACKEND=local \
     PORT=8000
 
 WORKDIR /app
@@ -35,11 +36,11 @@ COPY agent ./agent
 COPY openapi.yaml SPEC.md DIRECTION_LOG.md ./
 COPY --from=ui /ui/dist ./ui/dist
 
-RUN useradd --create-home --uid 10001 trustgate \
-    && mkdir -p /app/var \
-    && chown -R trustgate:trustgate /app/var
+RUN useradd --create-home --uid 10001 appuser \
+    && mkdir -p "${TRUSTGATE_DATA_DIR}" /app/var /app/evals \
+    && chown -R appuser:appuser /app/var /app/evals "${TRUSTGATE_DATA_DIR}"
 
-USER trustgate
+USER appuser
 
 EXPOSE 8000
 
