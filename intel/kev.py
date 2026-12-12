@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,9 @@ import httpx
 from core.config import get_settings
 from intel import public_feed
 
+_log = logging.getLogger(__name__)
+# The CISA feed is ~1.6 MB and growing; the default 1 MiB egress cap rejected it.
+_FEED_MAX_BYTES = 8 * 1024 * 1024
 _FEED_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 _SEED_PATH = Path(__file__).resolve().parent / "fixtures" / "kev_seed.json"
 _CACHE_MAX_AGE_SECONDS = 24 * 60 * 60
@@ -81,7 +85,8 @@ class KevCatalog:
         if not self._offline:
             try:
                 downloaded = self._download()
-            except Exception:
+            except Exception as exc:
+                _log.warning("CISA KEV download failed: %s: %s", type(exc).__name__, exc)
                 downloaded = frozenset()
             if downloaded:
                 self._apply(downloaded, "network")
@@ -119,7 +124,11 @@ class KevCatalog:
 
     def _download(self) -> frozenset[str]:
         response = public_feed.request(
-            "GET", _FEED_URL, transport=self._transport, timeout=_TIMEOUT_SECONDS
+            "GET",
+            _FEED_URL,
+            transport=self._transport,
+            timeout=_TIMEOUT_SECONDS,
+            max_response_bytes=_FEED_MAX_BYTES,
         )
         response.raise_for_status()
         data = response.json()

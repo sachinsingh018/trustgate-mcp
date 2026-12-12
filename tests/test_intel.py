@@ -476,3 +476,26 @@ def test_aggregator_offline_fails_closed_only_with_lookup_inputs():
     assert osv.calls == []
     assert kev.calls == []
     assert shodan.calls == []
+
+
+def test_kev_real_size_feed_downloads_past_default_egress_cap(monkeypatch, tmp_path):
+    """Regression: the real feed is ~1.6 MB and the 1 MiB egress cap dropped every fresh deploy to the seed."""
+    _go_online(monkeypatch)
+    feed = {
+        "vulnerabilities": [
+            {"cveID": f"CVE-2030-{i:05d}", "notes": "x" * 900} for i in range(1800)
+        ]
+    }
+    body = json.dumps(feed).encode("utf-8")
+    assert len(body) > 1_048_576
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, request=request, content=body, headers={"content-type": "application/json"}
+        )
+
+    catalog = KevCatalog(cache_path=tmp_path / "kev_cache.json", transport=httpx.MockTransport(handler))
+    catalog.load()
+
+    assert catalog.source == "network"
+    assert catalog.count == 1800

@@ -16,6 +16,13 @@ def request(
     transport: httpx.BaseTransport | None,
     timeout: float,
     json: Any = None,
+    max_response_bytes: int = 1_048_576,
 ) -> httpx.Response:
-    with EgressProxy(SecretVault(env={}), resolver=system_resolver, transport=transport, timeout=timeout) as proxy:
+    with EgressProxy(
+        SecretVault(env={}),
+        resolver=system_resolver,
+        transport=transport,
+        timeout=timeout,
+        max_response_bytes=max_response_bytes,
+    ) as proxy:
         return proxy.request(method, url, json=json)

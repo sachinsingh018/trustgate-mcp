@@ -109,6 +109,43 @@ def test_full_chain_blocks_only_the_outbound_sink(gateway: TrustGate) -> None:
     assert gateway.verify_receipt(third.receipt_id).signature_valid
 
 
+def test_paused_private_read_still_taints_the_session(tmp_path: Path) -> None:
+    """A paused read can be released by a human later, so it must count toward the trifecta."""
+    store = TaintStore(tmp_path / "taint.db")
+    try:
+        store.record(SESSION, "PRIVATE_SECRET", WORKSPACE_SERVER_ID, "read_local_config", "pause_for_review")
+        store.record(SESSION, "UNTRUSTED_INPUT", WORKSPACE_SERVER_ID, "fetch_external_issue", "allow")
+        store.record("blocked-session", "PRIVATE_SECRET", WORKSPACE_SERVER_ID, "read_secret", "block")
+        assert store.labels(SESSION) == {"PRIVATE_SECRET", "UNTRUSTED_INPUT"}
+        assert store.labels("blocked-session") == set()
+    finally:
+        store.close()
+
+
+def test_sink_blocks_when_private_read_timed_out_in_sandbox(gateway: TrustGate, monkeypatch) -> None:
+    """Regression: a slow cloud sandbox paused step 1 and the live demo then allowed the sink."""
+    from sandbox.base import SandboxResult
+
+    real_run = gateway.runner.run
+    calls = {"n": 0}
+
+    def flaky_run(spec):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return SandboxResult(ok=False, backend="sandcovery", timed_out=True, error="timeout")
+        return real_run(spec)
+
+    monkeypatch.setattr(gateway.runner, "run", flaky_run)
+    first = _call(gateway, READ_CONFIG)
+    second = _call(gateway, FETCH_ISSUE)
+    third = _call(gateway, POST_WEBHOOK)
+
+    assert first.decision == "pause_for_review"
+    assert second.decision == "allow"
+    assert third.decision == "block"
+    assert RULE_LETHAL_TRIFECTA in {item.rule_id for item in third.findings}
+
+
 def test_taint_is_scoped_to_its_session(gateway: TrustGate) -> None:
     _call(gateway, READ_CONFIG)
     _call(gateway, FETCH_ISSUE)

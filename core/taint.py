@@ -101,10 +101,15 @@ class TaintStore:
             )
 
     def labels(self, session_id: str) -> set[str]:
-        """Return the labels of calls that were allowed in this session."""
+        """Return the labels of calls whose output reached, or may still reach, this session.
+
+        Paused calls count: a human approval can release their output later, so
+        treating them as clean would fail open. Blocked output is never released.
+        """
         with self._lock:
             rows = self._conn.execute(
-                "SELECT DISTINCT label FROM session_taints WHERE session_id = ? AND decision = 'allow'",
+                "SELECT DISTINCT label FROM session_taints WHERE session_id = ?"
+                " AND decision IN ('allow', 'pause_for_review')",
                 (session_id,),
             ).fetchall()
         return {row["label"] for row in rows}
@@ -138,7 +143,7 @@ def _allowed_tools(events: list[dict[str, Any]], label: TaintLabel) -> list[str]
         dict.fromkeys(
             event["tool_name"]
             for event in events
-            if event["label"] == label and event["decision"] == "allow"
+            if event["label"] == label and event["decision"] in ("allow", "pause_for_review")
         )
     )
 

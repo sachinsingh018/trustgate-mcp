@@ -38,6 +38,8 @@ SANDCOVERY_MAX_TTL_SECONDS = 86_400
 _VALID_EGRESS_MODES = ("deny_all", "allow_all")
 # Seconds added to the command timeout for the exec HTTP round trip.
 EXEC_HTTP_GRACE_SECONDS = 30.0
+# Creating a free-pool EC2 sandbox measured ~34 s on 2026-12-12, over the 30 s request budget.
+DEFAULT_CREATE_TIMEOUT_SECONDS = 90.0
 _REMOTE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SECRET_NAME = "sandbox_backend"
@@ -77,6 +79,15 @@ def _timed_out(exc: Exception) -> bool:
         return exc.response.status_code in {408, 504}
     cause = exc.__cause__ if isinstance(exc, EgressError) else exc
     return isinstance(cause, (httpx.TimeoutException, TimeoutError))
+
+
+def _create_timeout_from_env() -> float:
+    raw = os.environ.get("SANDCOVERY_CREATE_TIMEOUT_SECONDS", "").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_CREATE_TIMEOUT_SECONDS
+    return value if 1.0 <= value <= 600.0 else DEFAULT_CREATE_TIMEOUT_SECONDS
 
 
 def remote_id(value: Any, what: str) -> str:
@@ -364,6 +375,7 @@ class SandcoveryRunner(_RemoteRunner):
         self.slug = raw_slug.strip() or DEFAULT_SANDCOVERY_SLUG
         raw_egress = egress_mode if egress_mode is not None else os.environ.get(self.ENV_EGRESS_MODE, "")
         self.egress_mode: str | None = raw_egress.strip() or None
+        self.create_timeout = _create_timeout_from_env()
 
     def create_body(self) -> dict[str, Any]:
         ttl = min(SANDCOVERY_MAX_TTL_SECONDS, max(SANDCOVERY_MIN_TTL_SECONDS, int(self.ttl_seconds)))
@@ -394,6 +406,7 @@ class SandcoveryRunner(_RemoteRunner):
             f"{self.base_url}/sandboxes",
             body=self.create_body(),
             headers={"Idempotency-Key": str(uuid.uuid4())},
+            timeout=self.create_timeout,
         )
         if not isinstance(data, dict):
             raise ValueError("create reply is not a JSON object")

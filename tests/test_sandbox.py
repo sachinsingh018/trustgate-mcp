@@ -657,3 +657,25 @@ def test_remote_runner_refuses_secrets_before_any_request() -> None:
     assert result.ok is False
     assert result.error == "secret_in_sandbox"
     assert cloud.requests == []
+
+
+def test_sandcovery_create_gets_its_own_longer_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: free-pool EC2 creates took ~34 s and the 30 s HTTP budget paused every run."""
+    from sandbox.sandcovery import SandcoveryRunner
+
+    monkeypatch.delenv("SANDCOVERY_CREATE_TIMEOUT_SECONDS", raising=False)
+    runner = SandcoveryRunner(api_key="k" * 20)
+    seen: dict[str, object] = {}
+
+    def fake_call(proxy, method, url, *, body=None, headers=None, timeout=None):
+        seen["timeout"] = timeout
+        return {"id": "sbx_1"}
+
+    monkeypatch.setattr(runner, "_call", fake_call)
+    runner._create(None, None)
+    assert seen["timeout"] == 90.0
+
+    monkeypatch.setenv("SANDCOVERY_CREATE_TIMEOUT_SECONDS", "45")
+    assert SandcoveryRunner(api_key="k" * 20).create_timeout == 45.0
+    monkeypatch.setenv("SANDCOVERY_CREATE_TIMEOUT_SECONDS", "junk")
+    assert SandcoveryRunner(api_key="k" * 20).create_timeout == 90.0
