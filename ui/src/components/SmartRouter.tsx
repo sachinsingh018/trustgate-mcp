@@ -213,6 +213,13 @@ export default function SmartRouter({ className }: { className?: string }) {
             </span>
           ) : null}
         </p>
+        {data.candidates.some((c) => !c.blocked && c.trust_score < 0.4) ? (
+          <p className="rounded-lg border border-ink-700/70 bg-ink-950/60 px-3 py-2 text-[12px] leading-5 text-ink-300">
+            Low trust is the real finding, not a bug: Wellknown has no 30-day reliability record or verified owner for
+            these servers (only 0.41% of indexed servers are claimed). TrustGate still routes to them only inside the
+            sandbox, behind the firewall, with a signed receipt for every call.
+          </p>
+        ) : null}
         <ol className="flex flex-col gap-3">
           {data.candidates.map((candidate, i) => (
             <CandidateCard key={candidate.id} rank={i + 1} candidate={candidate} showDetails={showDetails} />

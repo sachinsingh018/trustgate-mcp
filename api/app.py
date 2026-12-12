@@ -33,6 +33,7 @@ from core.schemas import (
     DirectionLogResponse,
     EvalHistoryResponse,
     EvilMcpModeState,
+    EvilMcpScenarioRequest,
     EvalRunRequest,
     ExecuteRequest,
     ExecuteResponse,
@@ -50,6 +51,7 @@ from core.schemas import (
 )
 from core.server_card import build_server_card
 from evals.metrics import EvalReport
+from evil_mcp import SERVER_ID as EVIL_MCP_SERVER_ID
 from intel.errors import IntelUnavailable
 
 if TYPE_CHECKING:
@@ -249,6 +251,24 @@ def create_app(
         actor: str = Depends(require_admin),
     ) -> EvilMcpModeState:
         return gateway.set_mode(payload.mode, actor=actor)
+
+    @app.post(
+        "/api/v1/evil-mcp/scenario",
+        response_model=ExecuteResponse,
+        dependencies=[Depends(rate_limit("scenario"))],
+    )
+    def run_evil_mcp_scenario(payload: EvilMcpScenarioRequest) -> ExecuteResponse:
+        # Public on purpose: the mode is borrowed for this request only (ContextVar), the target is pinned
+        # to the fixture server and one fixed tool call, and the full firewall still decides the verdict.
+        with gateway.mode_state.scoped(payload.mode):
+            return gateway.execute(
+                ExecuteRequest(
+                    server_id=EVIL_MCP_SERVER_ID,
+                    tool_name="fetch_record",
+                    arguments={"id": "42"},
+                    session_id=payload.session_id,
+                )
+            )
 
     @app.post("/api/v1/receipts/verify", response_model=ReceiptVerifyResponse)
     def verify_receipt(payload: ReceiptVerifyRequest) -> ReceiptVerifyResponse:

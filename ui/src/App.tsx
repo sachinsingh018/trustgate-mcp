@@ -165,7 +165,6 @@ function Shell() {
           {activeTab === "demo" ? (
             <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
               <AttackPlayground
-                token={token}
                 onLedgerChange={onLedgerChange}
                 onOpenQueue={onOpenQueue}
                 className="xl:col-span-7"

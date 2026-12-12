@@ -8,7 +8,6 @@ import {
   type EvilMode,
   type ExecuteResponse,
 } from "../api";
-import { useAuth } from "../auth";
 import {
   Badge,
   Button,
@@ -19,9 +18,7 @@ import {
   Hash,
   Panel,
   Spinner,
-  UnlockPrompt,
   toneClasses,
-  usePoll,
   type Tone,
 } from "./ui";
 import ReceiptDrawer from "./ReceiptDrawer";
@@ -53,6 +50,20 @@ const VERDICT_SUBTITLE: Record<Decision, string> = {
   pause_for_review: "Something looked off, so TrustGate held the call for a human to review.",
 };
 
+const CHECKER_UNAVAILABLE = "RULE_LLM_CHECKER_UNAVAILABLE";
+
+/** The semantic LLM checker gave no verdict: the call was held (fail closed), not judged unsafe. */
+function checkerHeld(r: ExecuteResponse): boolean {
+  return r.decision === "pause_for_review" && r.findings.some((f) => f.rule_id === CHECKER_UNAVAILABLE);
+}
+
+function verdictSubtitle(r: ExecuteResponse): string {
+  if (checkerHeld(r)) {
+    return "The tool answered cleanly, but the semantic LLM checker gave no verdict (timeout or outage, 3 s budget), so TrustGate held the call instead of guessing. That is fail closed by design; run it again once the checker answers.";
+  }
+  return VERDICT_SUBTITLE[r.decision];
+}
+
 interface Shot {
   at: number;
   mode: EvilMode | null;
@@ -72,34 +83,22 @@ interface SweepRow {
   elapsedMs?: number;
 }
 
-function executeOnce() {
-  return api.execute({
-    server_id: "evil-mcp",
-    tool_name: "fetch_record",
-    arguments: { id: "42" },
-    session_id: freshSessionId("ui"),
-  });
+/** One fixed fetch_record call with `mode` borrowed for this request only; the shared server mode never changes. */
+function executeOnce(mode: EvilMode) {
+  return api.runScenario(mode, freshSessionId("ui"));
 }
 
 /** Fire one tool call at the synthetic EvilMCP server and read TrustGate's signed verdict. */
 export default function AttackPlayground({
-  token,
   onLedgerChange,
   onOpenQueue,
   className,
 }: {
-  token: string;
   onLedgerChange: () => void;
   onOpenQueue?: () => void;
   className?: string;
 }) {
-  const { hasToken, requestUnlock } = useAuth();
-  const modeState = usePoll((signal) => api.getMode(signal), null, []);
-  const [chosen, setChosen] = useState<EvilMode | null>(null);
-  const active: EvilMode | null = chosen ?? modeState.data?.mode ?? null;
-
-  const [switching, setSwitching] = useState<EvilMode | null>(null);
-  const [modeError, setModeError] = useState<string | null>(null);
+  const [active, setActive] = useState<EvilMode>("clean");
   const [firing, setFiring] = useState(false);
   const [fireError, setFireError] = useState<string | null>(null);
   const [shot, setShot] = useState<Shot | null>(null);
@@ -108,35 +107,17 @@ export default function AttackPlayground({
   const [sweepError, setSweepError] = useState<string | null>(null);
   const [verifyTarget, setVerifyTarget] = useState<VerifyTarget | null>(null);
 
-  const busy = firing || sweeping || switching !== null;
+  const busy = firing || sweeping;
   const closeVerify = useCallback(() => setVerifyTarget(null), []);
 
-  const switchMode = async (mode: EvilMode): Promise<void> => {
-    if (!hasToken) {
-      requestUnlock();
-      return;
-    }
-    if (mode === active) return;
-    setSwitching(mode);
-    setModeError(null);
-    try {
-      const next = await api.setMode(mode, token);
-      setChosen(next.mode);
-      onLedgerChange();
-    } catch (err) {
-      setModeError(errorMessage(err));
-    } finally {
-      setSwitching(null);
-    }
-  };
-
   const fire = async (): Promise<void> => {
+    const mode = active;
     setFiring(true);
     setFireError(null);
     const started = performance.now();
     try {
-      const response = await executeOnce();
-      setShot({ at: Date.now(), mode: active, elapsedMs: Math.round(performance.now() - started), response });
+      const response = await executeOnce(mode);
+      setShot({ at: Date.now(), mode, elapsedMs: Math.round(performance.now() - started), response });
       onLedgerChange();
     } catch (err) {
       setFireError(errorMessage(err));
@@ -146,22 +127,15 @@ export default function AttackPlayground({
   };
 
   const runSweep = async (): Promise<void> => {
-    if (!hasToken) {
-      requestUnlock();
-      return;
-    }
-    if (active === null || busy) return;
-    const original = active;
+    if (busy) return;
     setSweeping(true);
     setSweepError(null);
     setSweepRows(EVIL_MODES.map((mode): SweepRow => ({ mode, status: "pending" })));
     try {
       for (const mode of EVIL_MODES) {
         setSweepRows((rows) => rows.map((row): SweepRow => (row.mode === mode ? { ...row, status: "running" } : row)));
-        const switched = await api.setMode(mode, token);
-        setChosen(switched.mode);
         const started = performance.now();
-        const response = await executeOnce();
+        const response = await executeOnce(mode);
         const elapsedMs = Math.round(performance.now() - started);
         setSweepRows((rows) =>
           rows.map((row): SweepRow => (row.mode === mode ? { ...row, status: "done", response, elapsedMs } : row)),
@@ -170,12 +144,6 @@ export default function AttackPlayground({
     } catch (err) {
       setSweepError(errorMessage(err));
     } finally {
-      try {
-        const restored = await api.setMode(original, token);
-        setChosen(restored.mode);
-      } catch (err) {
-        setSweepError(`Could not restore ${original}: ${errorMessage(err)}`);
-      }
       onLedgerChange();
       setSweeping(false);
     }
@@ -190,13 +158,8 @@ export default function AttackPlayground({
         className={className}
       >
         <div className="flex flex-col gap-5">
-          {modeState.error ? <ErrorBanner title="Scenario unavailable" message={errorMessage(modeState.error)} /> : null}
-
           <div role="group" aria-labelledby="scenario-label" className="flex flex-col gap-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span id="scenario-label" className="text-[13px] font-medium text-ink-200">Server behavior</span>
-              <UnlockPrompt action="switch scenarios" />
-            </div>
+            <span id="scenario-label" className="text-[13px] font-medium text-ink-200">Server behavior</span>
             <div className="grid grid-cols-2 gap-1 rounded-xl border border-ink-700/70 bg-ink-950/60 p-1 sm:grid-cols-3">
               {EVIL_MODES.map((mode) => {
                 const isActive = active === mode;
@@ -208,7 +171,7 @@ export default function AttackPlayground({
                     aria-pressed={isActive}
                     disabled={busy}
                     title={mode}
-                    onClick={() => void switchMode(mode)}
+                    onClick={() => setActive(mode)}
                     className={`tg-press rounded-lg px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-signal disabled:cursor-not-allowed ${
                       isActive ? "bg-ink-700 shadow-[inset_0_0_0_1px_rgb(203_213_225/0.18)]" : "hover:bg-ink-800/80"
                     } ${busy && !isActive ? "opacity-50" : ""}`}
@@ -221,21 +184,19 @@ export default function AttackPlayground({
                       <span className={`text-[13px] font-medium ${isActive ? "text-ink-100" : "text-ink-300"}`}>
                         {info.label}
                       </span>
-                      {switching === mode ? <Spinner /> : null}
                     </span>
                     <span className="mt-0.5 block pl-3.5 text-[11px] leading-4 text-ink-400">{info.blurb}</span>
                   </button>
                 );
               })}
             </div>
-            {modeError ? <ErrorBanner title="Could not switch scenario" message={modeError} /> : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
             <Button
               variant="primary"
               busy={firing}
-              disabled={sweeping || switching !== null}
+              disabled={sweeping}
               onClick={() => void fire()}
               title="Send one fetch_record call to the test server through TrustGate"
               className="min-h-10 px-5 text-sm"
@@ -245,15 +206,15 @@ export default function AttackPlayground({
             <Button
               variant="ghost"
               busy={sweeping}
-              disabled={active === null || busy}
+              disabled={busy}
               onClick={() => void runSweep()}
-              title="Run one call per scenario, then restore the current one"
+              title="Run one call per scenario, one after another"
               className="min-h-10"
             >
               Run all 6
             </Button>
             <span className="ml-auto font-mono text-[11px] text-ink-400">
-              evil-mcp / fetch_record{active ? ` / ${active}` : ""}
+              evil-mcp / fetch_record / {active}
             </span>
           </div>
 
@@ -324,7 +285,7 @@ function Verdict({
             sandbox
           </span>
         </div>
-        <p className="mt-2 text-sm text-ink-100">{VERDICT_SUBTITLE[r.decision]}</p>
+        <p className="mt-2 text-sm text-ink-100">{verdictSubtitle(r)}</p>
         {r.findings.length > 0 ? (
           <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Rules that fired">
             {r.findings.map((f, i) => (
@@ -415,7 +376,12 @@ function Scoreboard({ rows }: { rows: SweepRow[] }) {
           <li key={row.mode} className="flex items-center gap-3 py-2 text-[13px]">
             <span className="w-36 shrink-0 text-ink-200">{MODE_INFO[row.mode].label}</span>
             {row.response ? (
-              <Badge tone={DECISION_TONE[row.response.decision]}>{DECISION_LABEL[row.response.decision]}</Badge>
+              <span className="flex min-w-0 items-center gap-2">
+                <Badge tone={DECISION_TONE[row.response.decision]}>{DECISION_LABEL[row.response.decision]}</Badge>
+                {checkerHeld(row.response) ? (
+                  <span className="truncate text-[11px] text-ink-400">LLM checker gave no verdict, held (fail closed)</span>
+                ) : null}
+              </span>
             ) : row.status === "running" ? (
               <span className="inline-flex items-center gap-2 text-ink-300">
                 <Spinner /> running

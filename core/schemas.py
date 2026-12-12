@@ -145,6 +145,13 @@ class EvilMcpModeState(StrictModel):
     mode: EvilMode
 
 
+class EvilMcpScenarioRequest(StrictModel):
+    """Run one fixed `fetch_record` call against the EvilMCP fixture with `mode` borrowed for this request only."""
+
+    mode: EvilMode
+    session_id: str = Field(default="scenario", pattern=SESSION_PATTERN)
+
+
 # ----------------------------------------------------------------------
 # Loop 5: learned human policies, kill switch, config auditor, server card,
 # direction log.

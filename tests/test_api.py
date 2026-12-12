@@ -1154,3 +1154,43 @@ def test_optimizer_ablation_returns_three_policies_with_full_series(client: Test
         assert len(policy["cumulative_overshoot"]) == 500
         assert len(policy["mean_latency_ms"]) == 500
     assert len(body["mu_trajectory"]) == 500
+
+
+# ----------------------------------------------------------------------
+# Public scoped demo scenario (judges need no admin token)
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("mode", "expected_decision", "expected_rules"), FIXTURE_MODE_EXPECTATIONS)
+def test_public_scenario_runs_each_mode_without_admin_and_without_touching_global_mode(
+    client: TestClient, mode: str, expected_decision: str, expected_rules: frozenset[str]
+) -> None:
+    response = client.post(
+        "/api/v1/evil-mcp/scenario", json={"mode": mode, "session_id": f"sess-scenario-{mode}"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["decision"] == expected_decision
+    assert expected_rules <= {finding["rule_id"] for finding in body["findings"]}
+    assert body["receipt_id"]
+    # The borrowed mode never leaks into what every other caller observes.
+    assert client.get("/api/v1/evil-mcp/mode").json() == {"mode": "clean"}
+
+
+def test_public_scenario_rejects_unknown_mode_and_extra_fields(client: TestClient) -> None:
+    assert client.post("/api/v1/evil-mcp/scenario", json={"mode": "not-a-mode"}).status_code == 422
+    extra = client.post(
+        "/api/v1/evil-mcp/scenario",
+        json={"mode": "clean", "server_id": "real-server", "tool_name": "anything"},
+    )
+    assert extra.status_code == 422
+
+
+def test_public_scenario_is_rate_limited(gw: TrustGate) -> None:
+    app = create_app(gw)
+    app.state.rate_limiter = SlidingWindowLimiter(limit=1, window_s=60.0)
+    limited = TestClient(app)
+    assert limited.post("/api/v1/evil-mcp/scenario", json={"mode": "clean"}).status_code == 200
+    second = limited.post("/api/v1/evil-mcp/scenario", json={"mode": "clean"})
+    assert second.status_code == 429

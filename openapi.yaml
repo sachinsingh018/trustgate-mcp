@@ -156,6 +156,27 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/EvilMcpModeState"
+  /api/v1/evil-mcp/scenario:
+    post:
+      summary: Run one fixed fetch_record call against the EvilMCP fixture with the mode borrowed for this request only (public, rate limited; the global mode never changes)
+      operationId: runEvilMcpScenario
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvilMcpScenarioRequest"
+      responses:
+        "200":
+          description: TrustGate verdict for the scenario call, identical in shape to /api/v1/execute
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecuteResponse"
+        "422":
+          description: Unknown mode or unexpected field
+        "429":
+          description: Rate limit exceeded
   /api/v1/receipts/{receipt_id}:
     get:
       summary: Fetch a signed Ed25519 execution receipt and Wellknown/Rekor status
@@ -901,6 +922,18 @@ components:
         note:
           type: string
           maxLength: 500
+    EvilMcpScenarioRequest:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [clean, rug_pull, prompt_injection, canary_exfil, shadow_tool, ssrf_metadata]
+        session_id:
+          type: string
+          default: scenario
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
     EvilMcpModeState:
       type: object
       required: [mode]

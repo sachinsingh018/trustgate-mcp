@@ -398,6 +398,12 @@ export const api = {
       token,
     }),
   getMode: (signal?: AbortSignal) => request<EvilMcpModeState>("/api/v1/evil-mcp/mode", { signal }),
+  /** Public: borrows `mode` for this one call only, so judges need no admin token and never race each other. */
+  runScenario: (mode: EvilMode, sessionId: string) =>
+    request<ExecuteResponse>("/api/v1/evil-mcp/scenario", {
+      method: "POST",
+      body: { mode, session_id: sessionId },
+    }),
   setMode: (mode: EvilMode, token: string) =>
     request<EvilMcpModeState>("/api/v1/evil-mcp/mode", { method: "POST", body: { mode }, token }),
   getReceipt: (receiptId: string) =>
