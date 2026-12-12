@@ -7,7 +7,7 @@ import { Button, ErrorBanner, Hash, UnlockPrompt, usePoll } from "./ui";
 const SERVER_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const REASON_MAX = 500;
 const EXTRA_SERVER_IDS: readonly string[] = ["evil-mcp"];
-const TOKEN_HINT = "Unlock Admin Auth in the header to use the kill switch.";
+const TOKEN_HINT = "Unlock Admin auth in the header to use the kill switch.";
 const INPUT_CLASS =
   "rounded-md border border-ink-edge bg-ink-950 px-2.5 py-1.5 text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal/60 focus-visible:outline-2 focus-visible:outline-signal";
 
@@ -221,7 +221,7 @@ function QuarantineReceipt({ receipt, onDismiss }: { receipt: KillSwitchResponse
         <button
           type="button"
           onClick={onDismiss}
-          className="tg-press ml-auto rounded px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider text-ink-400 hover:text-signal focus-visible:outline-2 focus-visible:outline-signal"
+          className="tg-press ml-auto rounded px-1.5 py-1.5 font-mono text-xs uppercase tracking-wider text-ink-400 hover:text-signal focus-visible:outline-2 focus-visible:outline-signal"
         >
           dismiss
         </button>

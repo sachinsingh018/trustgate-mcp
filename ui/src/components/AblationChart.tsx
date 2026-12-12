@@ -21,16 +21,16 @@ const EMERALD = "var(--color-safe)";
 const CRIMSON = "var(--color-threat)";
 const AMBER = "var(--color-pause)";
 const SKY = "var(--color-signal)";
-const AXIS_TICK = { fill: "#8596b0", fontSize: 12 };
-const GRID_STROKE = "#1e2a3d";
+const AXIS_TICK = { fill: "var(--color-ink-400)", fontSize: 12 };
+const GRID_STROKE = "var(--color-ink-700)";
 const TOOLTIP_STYLE: CSSProperties = {
-  backgroundColor: "#0b111c",
-  border: "1px solid #1e2a3d",
+  backgroundColor: "var(--color-ink-900)",
+  border: "1px solid var(--color-ink-700)",
   borderRadius: 6,
   fontSize: 12,
 };
-const TOOLTIP_ITEM_STYLE: CSSProperties = { color: "#e2eaf4" };
-const TOOLTIP_LABEL_STYLE: CSSProperties = { color: "#a8b7cc" };
+const TOOLTIP_ITEM_STYLE: CSSProperties = { color: "var(--color-ink-100)" };
+const TOOLTIP_LABEL_STYLE: CSSProperties = { color: "var(--color-ink-300)" };
 const DOWNSAMPLE_STRIDE = 5;
 const HONESTY_NOTE =
   "The paper bounds expected policy cost. By Jensen's inequality, realized sampled arms can still overshoot, so both views are reported.";

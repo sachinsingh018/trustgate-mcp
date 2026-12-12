@@ -185,7 +185,7 @@ export function Hash({ value, head = 10, tail = 6, className }: { value: string;
       onClick={copy}
       title={value}
       aria-live="polite"
-      className={`rounded-sm font-mono text-xs tabular-nums text-ink-300 hover:text-signal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${className ?? ""}`}
+      className={`-mx-1 -my-1.5 rounded-sm px-1 py-1.5 font-mono text-xs tabular-nums text-ink-300 hover:text-signal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${className ?? ""}`}
     >
       {feedback || short}
     </button>
@@ -285,7 +285,7 @@ export function SegmentedControl<T extends string>({
             onClick={() => onChange(option.value)}
             onKeyDown={(e) => onKeyDown(e, idx)}
             className={`tg-press rounded-lg border px-3 py-1.5 text-[13px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-50 ${
-              checked ? "border-signal/35 bg-signal/15 text-signal" : "border-transparent text-ink-300 hover:bg-ink-800 hover:text-ink-100"
+              checked ? "border-signal/70 bg-signal/20 text-signal" : "border-transparent text-ink-300 hover:bg-ink-800 hover:text-ink-100"
             }`}
           >
             {option.label}
@@ -498,7 +498,7 @@ export function UnlockPrompt({ action }: { action: string }) {
     <button
       type="button"
       onClick={requestUnlock}
-      className="tg-press inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-ink-300 hover:text-signal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+      className="tg-press inline-flex items-center gap-1.5 rounded-md px-1.5 py-1.5 text-xs text-ink-300 hover:text-signal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
     >
       <LockIcon />
       <span>Unlock to {action}</span>

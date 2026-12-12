@@ -39,15 +39,14 @@ function ShieldMark() {
     <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true" className="shrink-0">
       <path
         d="M16 2 L28 6.5 V15.5 C28 22.5 22.8 27.6 16 30 C9.2 27.6 4 22.5 4 15.5 V6.5 Z"
-        fill="#0b111c"
-        stroke="#38bdf8"
+        className="fill-ink-900 stroke-signal"
         strokeWidth="1.6"
         strokeLinejoin="round"
       />
       <path
         d="M11 16.2 L14.6 19.6 L21.2 12.6"
         fill="none"
-        stroke="#10b981"
+        className="stroke-safe"
         strokeWidth="2.2"
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -80,7 +79,7 @@ function HealthPopover({ health }: HealthProps) {
   const offline = health.error !== null;
   const healthOk = h !== null && (h.status === "ok" || h.status === "healthy");
   const tone: Tone = offline ? "threat" : healthOk ? "safe" : h !== null ? "pause" : "muted";
-  const label = offline ? "API offline" : h === null ? "Connecting" : healthOk ? "API Live" : `API ${h.status}`;
+  const label = offline ? "API offline" : h === null ? "Connecting" : healthOk ? "API live" : `API ${h.status}`;
   const pillTone = offline
     ? "border-threat/40 bg-threat/10 text-threat"
     : "border-ink-edge bg-ink-850 text-ink-100 hover:border-ink-400";
@@ -183,13 +182,13 @@ function AuthPopover() {
       trigger={
         <>
           <LockIcon open={hasToken} />
-          <span>{hasToken ? "Unlocked" : "Admin Auth"}</span>
+          <span>{hasToken ? "Unlocked" : "Admin auth"}</span>
         </>
       }
       panelLabel="Admin authentication"
       widthClass="w-80"
     >
-      <h2 className="text-sm font-semibold text-ink-100">Admin Auth</h2>
+      <h2 className="text-sm font-semibold text-ink-100">Admin auth</h2>
       <p className="mt-1 text-xs leading-5 text-ink-400">
         Required for review decisions, evaluation runs and the kill switch. Demos need no token.
         Kept in this browser tab only.

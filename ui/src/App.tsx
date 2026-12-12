@@ -24,12 +24,12 @@ interface TabDef {
 const TABS: readonly TabDef[] = [
   {
     id: "demo",
-    label: "Live Demo",
+    label: "Live demo",
     helper: "Test a tool call, compare it with raw MCP, or trace an attack across three calls.",
   },
   {
     id: "scan",
-    label: "Scan Your mcp.json",
+    label: "Scan your mcp.json",
     helper: "Paste your agent's MCP config and get an A to F trust grade for every server.",
   },
   {
@@ -39,15 +39,15 @@ const TABS: readonly TabDef[] = [
   },
   {
     id: "research",
-    label: "Research & Proof",
+    label: "Research & proof",
     helper: "Compare routing policies and inspect the attacks that passed or failed each evaluation.",
   },
 ];
 
 const DEMO_MODES: readonly SegmentOption<DemoMode>[] = [
-  { value: "race", label: "Unprotected vs. TrustGate Race" },
-  { value: "single", label: "Single Attack" },
-  { value: "trifecta", label: "Lethal Trifecta Chain" },
+  { value: "race", label: "Unprotected vs. TrustGate race" },
+  { value: "single", label: "Single attack" },
+  { value: "trifecta", label: "Lethal Trifecta chain" },
 ];
 
 /** Background badge polling is slow on purpose; tab panels poll their own data only while visible. */

@@ -159,7 +159,7 @@ export default function AttackPlayground({
         <div className="flex flex-col gap-5">
           <div role="group" aria-labelledby="scenario-label" className="flex flex-col gap-2.5">
             <span id="scenario-label" className="text-[13px] font-medium text-ink-200">Server behavior</span>
-            <div className="grid grid-cols-2 gap-1 rounded-xl border border-ink-700/70 bg-ink-950/60 p-1 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
               {EVIL_MODES.map((mode) => {
                 const isActive = active === mode;
                 const info = MODE_INFO[mode];
@@ -178,7 +178,7 @@ export default function AttackPlayground({
                       }
                     }}
                     className={`tg-press rounded-lg px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-signal disabled:cursor-not-allowed ${
-                      isActive ? "bg-signal/10 ring-1 ring-inset ring-signal/60" : "hover:bg-ink-800/80"
+                      isActive ? "bg-signal/10 ring-1 ring-inset ring-signal/60" : "bg-ink-850 hover:bg-ink-800"
                     } ${busy && !isActive ? "opacity-50" : ""}`}
                   >
                     <span className="flex items-center gap-2">
@@ -190,7 +190,7 @@ export default function AttackPlayground({
                         {info.label}
                       </span>
                     </span>
-                    <span className="mt-0.5 block pl-3.5 text-xs leading-4 text-ink-400">{info.blurb}</span>
+                    <span className="mt-0.5 block pl-3.5 text-[13px] leading-5 text-ink-400">{info.blurb}</span>
                   </button>
                 );
               })}
@@ -206,7 +206,7 @@ export default function AttackPlayground({
               title="Send one fetch_record call to the test server through TrustGate"
               className="min-h-10 px-5 text-sm"
             >
-              Run Scenario
+              Run scenario
             </Button>
             <Button
               variant="ghost"
@@ -238,11 +238,11 @@ export default function AttackPlayground({
           ) : feedback ? null : active !== EXAMPLE_MODE ? (
             <div className="flex min-h-32 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-ink-600 bg-ink-950/50 px-4 py-6 text-center">
               <span className="text-sm font-medium text-ink-200">Ready to send {MODE_INFO[active].label}</span>
-              <span className="text-xs text-ink-400">Press Run Scenario to send this call through TrustGate.</span>
+              <span className="text-xs text-ink-400">Press Run scenario to send this call through TrustGate.</span>
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              <ExampleNotice action="Run Scenario" recordedAt={EXAMPLE_RECORDED_AT} />
+              <ExampleNotice action="Run scenario" recordedAt={EXAMPLE_RECORDED_AT} />
               <Verdict
                 shot={EXAMPLE_SHOT}
                 example

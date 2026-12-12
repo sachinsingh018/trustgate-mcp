@@ -270,7 +270,7 @@ export default function McpScanPanel({ className }: { className?: string }) {
               onClick={() => void runScan()}
               className="min-h-10 px-5 text-sm"
             >
-              Scan Config
+              Scan config
             </Button>
           </div>
         </div>
@@ -325,7 +325,7 @@ function ScanResults({
     return (
       <div className="flex min-h-64 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-ink-700 px-6 text-center">
         <span className="text-sm text-ink-300">Your scorecard will appear here.</span>
-        <span className="text-xs text-ink-400">Load the risky sample and press Scan Config to see a failing grade.</span>
+        <span className="text-xs text-ink-400">Load the risky sample and press Scan config to see a failing grade.</span>
       </div>
     );
   }
@@ -361,7 +361,7 @@ function ScanResults({
         </div>
         <div className="flex flex-col items-end gap-1">
           <Button variant="primary" onClick={onCopy}>
-            Copy TrustGate-Wrapped Config
+            Copy TrustGate-wrapped config
           </Button>
           <span role="status" aria-live="polite" className={`min-h-4 text-right text-xs ${note?.className ?? ""}`}>
             {note?.text ?? ""}
@@ -387,7 +387,7 @@ function ScanResults({
               <col className="w-[82px]" />
               <col className="w-[76px]" />
             </colgroup>
-            <thead className="bg-ink-850 text-xs uppercase tracking-[0.14em] text-ink-400">
+            <thead className="whitespace-nowrap bg-ink-850 text-xs uppercase tracking-[0.14em] text-ink-400">
               <tr>
                 <th scope="col" className="px-3 py-2 font-medium">Server</th>
                 <th scope="col" className="px-3 py-2 font-medium">Package</th>

@@ -273,7 +273,7 @@ export default function SmartRouter({ className, active }: { className?: string;
               showDetails ? "border-signal/50 bg-signal/10 text-signal" : "border-ink-edge text-ink-300 hover:text-ink-100"
             }`}
           >
-            Ablation &amp; Math Details
+            Ablation and math details
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden className={`transition-transform ${showDetails ? "rotate-180" : ""}`}>
               <path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.5" />
             </svg>

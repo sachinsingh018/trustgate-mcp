@@ -8,9 +8,9 @@ const COLORS = {
   crimson: "var(--color-threat)",
   emerald: "var(--color-safe)",
   sky: "var(--color-signal)",
-  axis: "#8596b0",
-  grid: "#1e2a3d",
-  tooltipBg: "#0b111c",
+  axis: "var(--color-ink-400)",
+  grid: "var(--color-ink-700)",
+  tooltipBg: "var(--color-ink-900)",
 } as const;
 
 const AXIS_TICK = { fill: COLORS.axis, fontSize: 12 } as const;
@@ -429,9 +429,9 @@ export default function RedBlueChart({
               busy={running}
               disabled={!canRun}
               onClick={() => void startRun()}
-              title={canRun ? "Run the 120-case eval against the live gateway" : "Unlock Admin Auth in the header first"}
+              title={canRun ? "Run the 120-case eval against the live gateway" : "Unlock Admin auth in the header first"}
             >
-              {running ? "Running eval" : "Run Live 120-Case Eval"}
+              {running ? "Running eval" : "Run live 120-case eval"}
             </Button>
             {running ? <span className="font-mono text-xs tabular-nums text-ink-300">elapsed {seconds}s</span> : null}
             <UnlockPrompt action="run the eval" />

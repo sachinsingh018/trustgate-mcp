@@ -195,7 +195,7 @@ function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
     <section aria-label="Client-side WebCrypto verification" className="space-y-3 rounded-lg border border-ink-700 bg-ink-850 p-4">
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-xs uppercase tracking-[0.16em] text-ink-400">
-          Client-Side WebCrypto 1-Byte Tamper Test
+          Client-side WebCrypto 1-byte tamper test
         </span>
         <button
           type="button"
@@ -203,7 +203,7 @@ function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
           onClick={() => setTamper((value) => !value)}
           className={`tg-press ml-auto rounded-md border px-2.5 py-1 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${toneClasses(tamper ? "threat" : "muted")}`}
         >
-          Simulate 1-Byte Tamper: {tamper ? "ON" : "OFF"}
+          Simulate 1-byte tamper: {tamper ? "on" : "off"}
         </button>
       </div>
       <p className="text-[13px] leading-5 text-ink-300">Flip one byte and watch the signature fail.</p>

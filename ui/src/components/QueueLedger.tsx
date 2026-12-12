@@ -53,7 +53,7 @@ const QUEUE_POLL_MS = 15000;
 const AUDIT_POLL_MS = 20000;
 const AUDIT_PREVIEW = 12;
 const RELATIVE_TICK_MS = 15000;
-const TOKEN_HINT = "Unlock Admin Auth in the header to decide.";
+const TOKEN_HINT = "Unlock Admin auth in the header to decide.";
 const PUSHBACK_TOP_N = 3;
 const PAGE_SIZE = 6;
 
@@ -709,7 +709,7 @@ function AuditSection({ ledgerTick, active }: { ledgerTick: number; active: bool
           busy={verifying}
           onClick={() => void verify()}
         >
-          Verify Chain Integrity
+          Verify chain integrity
         </Button>
       </div>
 
@@ -820,7 +820,7 @@ function AuditRow({ entry: e, broken, open, onToggle }: AuditRowProps) {
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="tg-press ml-auto rounded px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider text-ink-400 hover:text-signal focus-visible:outline-2 focus-visible:outline-signal"
+          className="tg-press ml-auto rounded px-1.5 py-1.5 font-mono text-xs uppercase tracking-wider text-ink-400 hover:text-signal focus-visible:outline-2 focus-visible:outline-signal"
         >
           {open ? "hide payload" : "payload"}
         </button>
