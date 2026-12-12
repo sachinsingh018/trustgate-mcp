@@ -120,7 +120,7 @@ The same image runs on any container host. All configuration comes from the envi
 
 **Persistence.** The audit chain and receipts live in `/app/var`; mount a persistent volume there on every platform or they reset on redeploy. Learned eval cases are written to `/app/evals/learned_cases.json`, which is outside `/app/var`; mount a second volume at `/app/evals` if they must survive redeploys.
 
-**Render** (Docker web service):
+**Render** (Docker web service): the repo ships a `render.yaml` Blueprint. In the dashboard choose New > Blueprint, pick this repo, and paste the secret values when prompted. Or set it up by hand:
 - New Web Service from this repo, Runtime `Docker`, Health Check Path `/health`. Render injects `PORT`; the container already binds to it.
 - Set the variables above in the dashboard as secret env vars, then add a persistent disk mounted at `/app/var` (disks require a paid instance type).
 

@@ -1,0 +1,30 @@
+# Render Blueprint: New > Blueprint, pick this repo, paste the secret values when prompted.
+services:
+  - type: web
+    name: trustgate-mcp
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: SANDBOX_BACKEND
+        value: sandcovery
+      - key: WELLKNOWN_BASE_URL
+        value: https://wellknown.network/api/v1
+      - key: COMMANDCODE_MODEL
+        value: deepseek/deepseek-v4.1-flash-fast
+      - key: WELLKNOWN_API_KEY
+        sync: false
+      - key: WELLKNOWN_AGENT_ID
+        sync: false
+      - key: COMMANDCODE_API_KEY
+        sync: false
+      - key: COMMANDCODE_BASE_URL
+        sync: false
+      - key: SANDCOVERY_API_KEY
+        sync: false
+      - key: TRUSTGATE_ADMIN_TOKEN
+        sync: false
+      - key: TRUSTGATE_ED25519_PRIVATE_KEY_B64
+        sync: false
