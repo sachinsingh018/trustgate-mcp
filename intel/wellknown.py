@@ -143,13 +143,24 @@ def _rate(value: Any) -> float:
 
 
 def _reliability(raw: dict[str, Any]) -> float:
+    observed = raw.get("observed")
     value = _first(raw, "reliability30d", "reliability_30d", "reliability")
+    if value is None and isinstance(observed, dict):
+        value = _first(observed, "reliability30d", "reliability_30d")
     if isinstance(value, dict):
         value = _first(value, "successRate", "success_rate", "success")
+    if value is None:
+        # Search rows omit the 30 day block; their availability signal is the nearest honest proxy.
+        signals = raw.get("signals")
+        if isinstance(signals, dict):
+            value = signals.get("availability")
     return _rate(value)
 
 
 def _p50_latency(raw: dict[str, Any]) -> float | None:
+    observed = raw.get("observed")
+    if isinstance(observed, dict) and "reliability" not in raw and "reliability30d" not in raw:
+        raw = {**raw, "reliability": observed.get("reliability30d")}
     value = _first(raw, "p50LatencyMs", "p50_latency_ms", "p50Latency", "latency_ms")
     if isinstance(value, dict):
         value = _first(value, "p50Ms", "p50_ms", "p50")
