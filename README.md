@@ -16,6 +16,7 @@ Route every MCP call your agent makes through TrustGate by adding one server to 
 ```json
 { "mcpServers": { "trustgate": { "command": "python", "args": ["-m", "mcp_server"] } } }
 ```
+Step-by-step with Claude Code, including watching an attack get blocked: [docs/real-client.md](docs/real-client.md).
 Paste your existing `mcp.json` into the **Scan Your mcp.json** tab to get an A to F grade and a wrapped config with secrets moved into vault handles.
 
 ## Architecture

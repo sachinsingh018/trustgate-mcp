@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "trustgate": {
+      "command": "python",
+      "args": ["-m", "mcp_server"],
+      "env": {
+        "EVIL_MCP_MODE": "canary_exfil",
+        "SANDBOX_BACKEND": "local",
+        "TRUSTGATE_OFFLINE": "1"
+      }
+    }
+  }
+}
