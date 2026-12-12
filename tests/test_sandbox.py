@@ -426,7 +426,6 @@ def test_sandcovery_create_exec_delete_lifecycle() -> None:
     assert create == {
         "slug": DEFAULT_SANDCOVERY_SLUG,
         "ttl_seconds": 60,
-        "egress": {"mode": "deny_all"},
     }
     assert uuid.UUID(cloud.requests[0].headers["idempotency-key"]).version == 4
 
@@ -437,6 +436,28 @@ def test_sandcovery_create_exec_delete_lifecycle() -> None:
     assert json.loads(bundle.read(".tg_stdin.json")) == {"output": {"answer": 42}}
     assert sorted(bundle.namelist()) == [".tg_stdin.json", "sandbox/__init__.py", "sandbox/replay.py"]
     assert run == ["python3", "-m", "sandbox.replay", "--flag", "it's", "<.tg_stdin.json"]
+
+
+def test_sandcovery_egress_mode_configurable_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SANDCOVERY_EGRESS_MODE", "deny_all")
+    cloud = _sandcovery_cloud()
+    runner = _sandcovery(cloud)
+    result = runner.run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is True
+    assert cloud.json_body(0)["egress"] == {"mode": "deny_all"}
+
+    bad_cloud = _sandcovery_cloud()
+    bad_runner = SandcoveryRunner(
+        api_key=SANDCOVERY_KEY,
+        base_url="https://sandcovery.test/api/v1",
+        egress_mode="bogus",
+        transport=httpx.MockTransport(bad_cloud),
+        resolver=_pinned,
+    )
+    bad = bad_runner.run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert bad.ok is False
+    assert "ValueError" in (bad.error or "")
+    assert bad_cloud.requests == []
 
 
 def test_sandcovery_exec_error_still_deletes_sandbox() -> None:

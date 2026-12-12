@@ -66,8 +66,8 @@ def test_envelope_matches_wellknown_v1_body_spec(monkeypatch: pytest.MonkeyPatch
         "outputHash": record.output_hash,
     }
     assert body["task"]["inputHash"].startswith("sha256:")
-    assert body["requester"] == {"agentId": "trustgate-prod"}
-    assert body["provider"] == {"agentId": "evil-mcp"}
+    assert body["requester"] == {"agentId": "ag_trustgate_prod"}
+    assert body["provider"] == {"agentId": "ag_evil_mcp"}
     assert body["timeline"] == {
         "requestedAt": record.created_at,
         "acceptedAt": record.created_at,
@@ -82,7 +82,21 @@ def test_requester_falls_back_without_env_and_nonces_are_fresh(monkeypatch: pyte
     _record, first = _signed(signer)
     _record, second = _signed(signer)
     assert first["body"]["requester"] == {"agentId": DEFAULT_WELLKNOWN_AGENT_ID}
+    assert first["body"]["requester"]["agentId"].startswith("ag_")
     assert first["body"]["nonce"] != second["body"]["nonce"]
+
+
+def test_existing_ag_prefix_preserved(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WELLKNOWN_AGENT_ID", "ag_claimed123")
+    signer = ReceiptSigner()
+    record = signer.sign({"tool": "fetch_record", "id": 7}, {"rows": ["é", 1]}, "allow")
+    env = signer.to_wellknown_v1_envelope(
+        record,
+        description="TrustGate firewall verdict",
+        provider_agent_id="ag_prov999",
+    )
+    assert env["body"]["requester"] == {"agentId": "ag_claimed123"}
+    assert env["body"]["provider"] == {"agentId": "ag_prov999"}
 
 
 @pytest.mark.parametrize(

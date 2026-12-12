@@ -35,7 +35,7 @@ OFFLINE_REASON = "rekor anchor not yet available"
 WELLKNOWN_RECEIPT_VERSION = "1"
 WELLKNOWN_CAPABILITY = "security.mcp-firewall"
 WELLKNOWN_AGENT_ID_ENV = "WELLKNOWN_AGENT_ID"
-DEFAULT_WELLKNOWN_AGENT_ID = "trustgate-mcp"
+DEFAULT_WELLKNOWN_AGENT_ID = "ag_trustgate_unclaimed"
 WellknownOutcome = Literal["completed", "failed", "cancelled", "disputed"]
 # TrustGate verdict -> Wellknown task outcome. Anything unknown is "failed".
 _WELLKNOWN_OUTCOMES: dict[str, WellknownOutcome] = {
@@ -171,10 +171,23 @@ def wellknown_outcome(trustgate_outcome: str) -> WellknownOutcome:
     return _WELLKNOWN_OUTCOMES.get(trustgate_outcome, "failed")
 
 
+def _wellknown_ag_id(raw: str) -> str:
+    """Normalize an agent identifier to Wellknown's required `ag_` prefix."""
+
+    cleaned = raw.strip()
+    if not cleaned:
+        return DEFAULT_WELLKNOWN_AGENT_ID
+    if cleaned.startswith("ag_"):
+        return cleaned
+    sanitized = re.sub(r"[^A-Za-z0-9_]", "_", cleaned)
+    return f"ag_{sanitized}"
+
+
 def wellknown_agent_id() -> str:
     """Requester agent id from `WELLKNOWN_AGENT_ID`, or the TrustGate fallback."""
 
-    return os.environ.get(WELLKNOWN_AGENT_ID_ENV, "").strip() or DEFAULT_WELLKNOWN_AGENT_ID
+    raw = os.environ.get(WELLKNOWN_AGENT_ID_ENV, "").strip()
+    return _wellknown_ag_id(raw) if raw else DEFAULT_WELLKNOWN_AGENT_ID
 
 
 def verify_wellknown_v1_envelope(envelope: dict[str, Any], public_key_b64: str) -> bool:
@@ -263,8 +276,8 @@ class ReceiptSigner:
                 inputHash=record.input_hash,
                 outputHash=record.output_hash,
             ),
-            requester=WellknownParty(agentId=requester_agent_id or wellknown_agent_id()),
-            provider=WellknownParty(agentId=provider_agent_id),
+            requester=WellknownParty(agentId=_wellknown_ag_id(requester_agent_id) if requester_agent_id else wellknown_agent_id()),
+            provider=WellknownParty(agentId=_wellknown_ag_id(provider_agent_id)),
             timeline=WellknownTimeline(
                 requestedAt=requested_at or completed_at,
                 acceptedAt=accepted_at or requested_at or completed_at,

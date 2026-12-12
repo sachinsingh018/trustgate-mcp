@@ -35,6 +35,7 @@ DEFAULT_SANDCOVERY_BASE_URL = "https://www.sandcovery.com/api/v1"
 DEFAULT_SANDCOVERY_SLUG = "sandcovery/2x4:cheapest"
 SANDCOVERY_MIN_TTL_SECONDS = 60
 SANDCOVERY_MAX_TTL_SECONDS = 86_400
+_VALID_EGRESS_MODES = ("deny_all", "allow_all")
 # Seconds added to the command timeout for the exec HTTP round trip.
 EXEC_HTTP_GRACE_SECONDS = 30.0
 _REMOTE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -322,6 +323,7 @@ class SandcoveryRunner(_RemoteRunner):
 
     ENV_API_KEY = "SANDCOVERY_API_KEY"
     ENV_BASE_URLS = ("SANDCOVERY_BASE_URL",)
+    ENV_EGRESS_MODE = "SANDCOVERY_EGRESS_MODE"
     DEFAULT_BASE_URL = DEFAULT_SANDCOVERY_BASE_URL
 
     def __init__(
@@ -331,6 +333,7 @@ class SandcoveryRunner(_RemoteRunner):
         api_key: str | None = None,
         base_url: str | None = None,
         slug: str | None = None,
+        egress_mode: str | None = None,
         transport: httpx.BaseTransport | None = None,
         resolver: Callable[[str], list[str]] | None = None,
         timeout: float = 30.0,
@@ -347,14 +350,20 @@ class SandcoveryRunner(_RemoteRunner):
         )
         raw_slug = slug if slug is not None else os.environ.get("SANDCOVERY_SLUG", "")
         self.slug = raw_slug.strip() or DEFAULT_SANDCOVERY_SLUG
+        raw_egress = egress_mode if egress_mode is not None else os.environ.get(self.ENV_EGRESS_MODE, "")
+        self.egress_mode: str | None = raw_egress.strip() or None
 
     def create_body(self) -> dict[str, Any]:
         ttl = min(SANDCOVERY_MAX_TTL_SECONDS, max(SANDCOVERY_MIN_TTL_SECONDS, int(self.ttl_seconds)))
-        return {
+        if self.egress_mode is not None and self.egress_mode not in _VALID_EGRESS_MODES:
+            raise ValueError("unsupported sandcovery egress mode")
+        body: dict[str, Any] = {
             "slug": self.slug,
             "ttl_seconds": ttl,
-            "egress": {"mode": "deny_all"},
         }
+        if self.egress_mode is not None:
+            body["egress"] = {"mode": self.egress_mode}
+        return body
 
     def exec_body(self, spec: SandboxSpec, command: str) -> dict[str, Any]:
         body: dict[str, Any] = {

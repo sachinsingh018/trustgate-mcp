@@ -945,8 +945,8 @@ def test_allowed_execution_submits_wellknown_v1_envelope_only_with_agent_id(
             return
         assert len(submitted) == 1
         envelope = submitted[0]
-        assert envelope["body"]["requester"] == {"agentId": "trustgate-prod"}
-        assert envelope["body"]["provider"] == {"agentId": "evil-mcp"}
+        assert envelope["body"]["requester"] == {"agentId": "ag_trustgate_prod"}
+        assert envelope["body"]["provider"] == {"agentId": "ag_evil_mcp"}
         assert envelope["body"]["outcome"] == "completed"
         assert envelope["body"]["task"]["inputHash"] == receipt.input_hash
         assert verify_wellknown_v1_envelope(envelope, gateway.signer.public_key_b64)
