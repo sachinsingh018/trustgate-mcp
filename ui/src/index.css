@@ -2,8 +2,9 @@
 
 /* Mission Control palette: slate ink base, three status signals, WCAG AA contrast on dark surfaces. */
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Platform faces only: nothing is downloaded, and no font is named that the page never loads. */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
   --color-ink-950: #060a12;
   --color-ink-900: #0b111c;
