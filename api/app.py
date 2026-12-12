@@ -19,6 +19,8 @@ from core.models import StrictModel
 from core.queue import QueueCase
 from core.receipts import ReceiptRecord
 from core.schemas import (
+    AblationResponse,
+    EvalHistoryResponse,
     EvilMcpModeState,
     EvalRunRequest,
     ExecuteRequest,
@@ -244,5 +246,20 @@ def create_app(gateway: TrustGate | None = None) -> FastAPI:
         if report is None:
             raise HTTPException(status_code=404, detail="no eval report available")
         return report
+
+    @app.get(
+        "/api/v1/evals/history",
+        response_model=EvalHistoryResponse,
+        responses={404: {"description": "No history available"}},
+    )
+    def eval_history() -> EvalHistoryResponse:
+        history = gateway.eval_history()
+        if history is None:
+            raise HTTPException(status_code=404, detail="no eval history available")
+        return history
+
+    @app.get("/api/v1/optimizer/ablation", response_model=AblationResponse)
+    def optimizer_ablation() -> AblationResponse:
+        return gateway.optimizer_ablation()
 
     return app

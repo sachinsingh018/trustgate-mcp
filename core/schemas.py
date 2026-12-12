@@ -28,6 +28,8 @@ class ResolveRequest(StrictModel):
     need: str = Field(min_length=2, max_length=500)
     limit: int = Field(default=5, ge=1, le=20)
     require_live: bool = True
+    risk_budget: float = Field(default=0.25, ge=0.0, le=1.0)
+    require_claim_verified: bool = False
 
 
 class CandidateServer(StrictModel):
@@ -39,6 +41,10 @@ class CandidateServer(StrictModel):
     trust_score: float
     blocked: bool = False
     findings: list[ThreatFinding] = Field(default_factory=list)
+    routing_probability: float | None = None
+    active_mu: float | None = None
+    predicted_cost: float | None = None
+    risk_budget: float | None = None
 
 
 class ResolveResponse(StrictModel):
@@ -87,3 +93,43 @@ class ReceiptVerifyResponse(StrictModel):
 
 class EvalRunRequest(StrictModel):
     sandbox_backend: SandboxBackendName | None = None
+
+
+class EvalHistorySnapshot(StrictModel):
+    round: int
+    phase: Literal["before", "after"]
+    total_cases: int
+    policy_f1: float
+    benign_precision: float
+    adversarial_recall: float
+    false_clearance_rate: float
+    bypasses_caught: int
+    bypasses_total: int
+    new_rules_added: int
+    failing_case_ids: list[str] = Field(default_factory=list)
+
+
+class EvalHistoryResponse(StrictModel):
+    version: str
+    snapshots: list[EvalHistorySnapshot]
+
+
+class AblationPolicySeries(StrictModel):
+    name: str
+    cumulative_overshoot: list[float]
+    mean_latency_ms: list[float]
+    violation_ratio: float
+    final_overshoot: float
+    mean_loss: float
+
+
+class AblationResponse(StrictModel):
+    rounds: int
+    seed: int
+    risk_budget: float
+    n_arms: int
+    policies: list[AblationPolicySeries]
+    mu_trajectory: list[float]
+    conservative_safe_mean_loss: float
+    reduction_vs_primal_dual: float
+    reduction_vs_static: float

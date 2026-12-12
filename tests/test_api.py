@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -19,11 +20,12 @@ from api.auth import reviewer_identity
 from api.ratelimit import SlidingWindowLimiter
 from core.egress import EgressProxy
 from core.gateway import TrustGate
+from core.models import ToolSchema
 from core.vault import SecretVault
 from evil_mcp.modes import ModeState
 from intel.aggregator import IntelReport
 from intel.kev import KevCatalog
-from intel.wellknown import WellknownClient
+from intel.wellknown import WellknownCandidate, WellknownClient
 from sandbox.base import SandboxResult
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -161,6 +163,7 @@ def test_openapi_paths_match_yaml_contract(client: TestClient) -> None:
 
     assert expected, "openapi.yaml must declare paths"
     assert expected - actual == set()
+    assert actual - expected == set()
 
 
 def test_default_app_loads_project_dotenv_without_overriding_deployment(tmp_path, monkeypatch):
@@ -971,3 +974,183 @@ def test_inject_secret_is_blocked_for_fixture_server(tmp_path: Path) -> None:
         assert body["case_id"]
     finally:
         gateway.close()
+
+
+# ----------------------------------------------------------------------
+# Constrained routing, eval history, and optimizer ablation
+# ----------------------------------------------------------------------
+
+
+def _wellknown_candidate(
+    candidate_id: str, *, status: str = "live", claim_verified: bool = True
+) -> WellknownCandidate:
+    return WellknownCandidate(
+        id=candidate_id,
+        handle=f"@{candidate_id}",
+        name=candidate_id,
+        status=status,
+        reliability_30d=0.95,
+        p50_latency_ms=200.0,
+        claim_verified=claim_verified,
+        tools=[ToolSchema(name="lookup", description="Look up a public record")],
+    )
+
+
+def _stub_wellknown(
+    monkeypatch: pytest.MonkeyPatch, gw: TrustGate, candidates: list[WellknownCandidate]
+) -> None:
+    def fake_resolve(need: str, *, limit: int, require_live: bool) -> list[WellknownCandidate]:
+        return list(candidates)
+
+    monkeypatch.setattr(gw.wellknown, "resolve", fake_resolve)
+
+
+def test_resolve_routes_only_non_blocked_candidates(
+    client: TestClient, gw: TrustGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_wellknown(
+        monkeypatch,
+        gw,
+        [
+            _wellknown_candidate("alpha"),
+            _wellknown_candidate("beta"),
+            _wellknown_candidate("dead", status="offline"),
+        ],
+    )
+
+    response = client.post("/api/v1/resolve", json={"need": "find public company filings"})
+
+    assert response.status_code == 200
+    candidates = response.json()["candidates"]
+    routed = [item for item in candidates if not item["blocked"]]
+    assert {item["id"] for item in routed} == {"alpha", "beta"}
+    assert sum(item["routing_probability"] for item in routed) == pytest.approx(1.0)
+    assert all(item["risk_budget"] == pytest.approx(0.25) for item in routed)
+    assert all(item["active_mu"] is not None for item in routed)
+    blocked = next(item for item in candidates if item["id"] == "dead")
+    assert blocked["blocked"] is True
+    assert blocked["routing_probability"] is None
+    assert candidates[-1]["id"] == "dead"
+
+
+def test_require_claim_verified_excludes_unverified_candidates(
+    client: TestClient, gw: TrustGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_wellknown(
+        monkeypatch,
+        gw,
+        [
+            _wellknown_candidate("verified"),
+            _wellknown_candidate("unverified", claim_verified=False),
+        ],
+    )
+
+    response = client.post(
+        "/api/v1/resolve",
+        json={"need": "find public company filings", "require_claim_verified": True},
+    )
+
+    assert response.status_code == 200
+    by_id = {item["id"]: item for item in response.json()["candidates"]}
+    assert by_id["unverified"]["blocked"] is True
+    assert by_id["unverified"]["routing_probability"] is None
+    assert by_id["verified"]["blocked"] is False
+    assert by_id["verified"]["routing_probability"] == pytest.approx(1.0)
+
+
+def test_resolve_without_safe_candidates_returns_no_telemetry(
+    client: TestClient, gw: TrustGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_wellknown(
+        monkeypatch,
+        gw,
+        [
+            _wellknown_candidate("down-a", status="offline"),
+            _wellknown_candidate("down-b", status="offline"),
+        ],
+    )
+
+    response = client.post("/api/v1/resolve", json={"need": "find public company filings"})
+
+    assert response.status_code == 200
+    candidates = response.json()["candidates"]
+    assert candidates and all(item["blocked"] for item in candidates)
+    assert all(item["routing_probability"] is None for item in candidates)
+    assert all(item["active_mu"] is None for item in candidates)
+    resolve_entries = [entry for entry in _audit_entries(client) if entry["event_type"] == "resolve"]
+    assert json.loads(resolve_entries[0]["payload_json"])["routing"] == "no_safe_candidates"
+
+
+def _eval_snapshot(round_no: int, phase: str) -> dict:
+    return {
+        "round": round_no,
+        "phase": phase,
+        "total_cases": 80,
+        "policy_f1": 0.9,
+        "benign_precision": 1.0,
+        "adversarial_recall": 0.9,
+        "false_clearance_rate": 0.0,
+        "bypasses_caught": 9,
+        "bypasses_total": 10,
+        "new_rules_added": 1,
+        "failing_case_ids": [],
+    }
+
+
+def test_eval_history_endpoint_returns_snapshots(tmp_path: Path) -> None:
+    (tmp_path / "history.json").write_text(
+        json.dumps(
+            {
+                "version": "1.0.0",
+                "snapshots": [_eval_snapshot(1, "before"), _eval_snapshot(1, "after")],
+            }
+        ),
+        encoding="utf-8",
+    )
+    gateway = TrustGate(
+        data_dir=tmp_path,
+        offline=True,
+        admin_token=ADMIN_TOKEN,
+        mode_state=ModeState("clean"),
+        history_path=tmp_path / "history.json",
+    )
+    try:
+        client = TestClient(create_app(gateway))
+        response = client.get("/api/v1/evals/history")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["version"] == "1.0.0"
+        assert [item["phase"] for item in body["snapshots"]] == ["before", "after"]
+    finally:
+        gateway.close()
+
+
+def test_eval_history_is_404_when_history_file_missing(tmp_path: Path) -> None:
+    gateway = TrustGate(
+        data_dir=tmp_path,
+        offline=True,
+        admin_token=ADMIN_TOKEN,
+        mode_state=ModeState("clean"),
+        history_path=tmp_path / "missing-history.json",
+    )
+    try:
+        client = TestClient(create_app(gateway))
+        response = client.get("/api/v1/evals/history")
+
+        assert response.status_code == 404
+        assert response.json() == {"detail": "no eval history available"}
+    finally:
+        gateway.close()
+
+
+def test_optimizer_ablation_returns_three_policies_with_full_series(client: TestClient) -> None:
+    response = client.get("/api/v1/optimizer/ablation")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["policies"]) == 3
+    for policy in body["policies"]:
+        assert len(policy["cumulative_overshoot"]) == 500
+        assert len(policy["mean_latency_ms"]) == 500
+    assert len(body["mu_trajectory"]) == 500

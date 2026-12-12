@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from core.audit import AuditEntry, AuditLedger, AuditVerifyResult
 from core.config import PROJECT_ROOT, VERSION, Settings, get_settings
@@ -18,6 +21,12 @@ from core.models import (
     ToolSchema,
     WellknownFacts,
 )
+from core.optimizer import (
+    CancellationFreeSquareCBRouter,
+    RoutingDecision,
+    cached_ablation,
+    candidate_context,
+)
 from core.queue import QueueCase, ReviewQueue
 from core.receipts import (
     ReceiptRecord,
@@ -28,7 +37,9 @@ from core.receipts import (
 )
 from core.rules import decide, finding
 from core.schemas import (
+    AblationResponse,
     CandidateServer,
+    EvalHistoryResponse,
     EvilMcpModeState,
     ExecuteRequest,
     ExecuteResponse,
@@ -42,6 +53,7 @@ from core.ssrf import Resolver, SSRFBlocked, pin_url, system_resolver
 from core.vault import SecretVault, origin_of_url
 from evals import candidates as golden_candidates
 from evals import runner as eval_runner
+from evals.history import HISTORY_PATH
 from evals.metrics import EvalReport
 from evil_mcp import fixture as evil_mcp
 from evil_mcp.modes import MODE_STATE, ModeState
@@ -49,7 +61,11 @@ from intel.aggregator import ThreatIntelService
 from intel.kev import KevCatalog
 from intel.osv import OsvClient
 from intel.shodan import ShodanInternetDB
-from intel.wellknown import DEFAULT_TIMEOUT_SECONDS as WELLKNOWN_TIMEOUT_SECONDS, WellknownClient
+from intel.wellknown import (
+    DEFAULT_TIMEOUT_SECONDS as WELLKNOWN_TIMEOUT_SECONDS,
+    WellknownCandidate,
+    WellknownClient,
+)
 from sandbox import SandboxRunner, SandboxSpec, get_runner
 
 GOLDEN_DATASET_PATH = Path(PROJECT_ROOT) / "evals" / "golden_cases.json"
@@ -57,6 +73,29 @@ MAX_AUDIT_LIMIT = 500
 SHORT_MESSAGE_LIMIT = 240
 
 _OUTBOUND_KEYS = frozenset({"outbound_request", "exfil_attempt"})
+_UNAVAILABLE_RULES = frozenset({"RULE_SANDBOX_TIMEOUT", "RULE_SANDBOX_ERROR", "RULE_SERVER_NOT_LIVE"})
+_DECISION_COST: dict[str, float] = {"allow": 0.0, "pause_for_review": 0.5, "block": 1.0}
+
+
+@dataclass(frozen=True)
+class _Evaluated:
+    """One Wellknown candidate after Tier 1 screening, before routing."""
+
+    candidate: WellknownCandidate
+    findings: list[ThreatFinding]
+    intel: ThreatIntelFacts
+    trust_score: float
+    blocked: bool
+
+
+@dataclass(frozen=True)
+class _Telemetry:
+    """Routing telemetry attached to a candidate that survived Tier 1."""
+
+    probability: float
+    predicted_cost: float
+    active_mu: float
+    risk_budget: float
 
 
 def _offline_resolver(host: str) -> list[str]:
@@ -148,6 +187,7 @@ class TrustGate:
         max_calls_per_session: int = 50,
         dataset_path: Path | None = None,
         resolver: Resolver | None = None,
+        history_path: Path | None = None,
     ) -> None:
         self.settings: Settings = get_settings()
         self.data_dir: Path = Path(data_dir) if data_dir is not None else Path(self.settings.data_dir)
@@ -159,6 +199,7 @@ class TrustGate:
         self.dataset_path: Path = (
             Path(dataset_path) if dataset_path is not None else GOLDEN_DATASET_PATH
         )
+        self.history_path: Path = Path(history_path) if history_path is not None else HISTORY_PATH
 
         self._resolver: Resolver = (
             resolver if resolver is not None else (_offline_resolver if self.offline else system_resolver)
@@ -200,6 +241,7 @@ class TrustGate:
         for tool in evil_mcp.baseline_tools():
             self.firewall.pin_schema(evil_mcp.SERVER_ID, tool)
         self._rekor = RekorVerifier(offline=self.offline)
+        self.router = CancellationFreeSquareCBRouter(db_path=self.data_dir / "router.db")
 
         self._audit(
             "startup",
@@ -245,31 +287,61 @@ class TrustGate:
         )
 
     def resolve(self, req: ResolveRequest) -> ResolveResponse:
-        """Rank Wellknown candidates by trust, firewall findings, and threat intel."""
+        """Rank Wellknown candidates: Tier 1 hard blocks first, then constrained SquareCB routing."""
 
         candidates = self.wellknown.resolve(
             req.need,
             limit=req.limit,
             require_live=req.require_live,
         )
-        scored: list[CandidateServer] = []
+        evaluated: list[_Evaluated] = []
         for candidate in candidates:
-            findings = self._resolve_findings(candidate.to_facts(), candidate.tools)
+            findings, intel_facts = self._resolve_findings(candidate.to_facts(), candidate.tools)
             trust_score = self._trust_score(candidate.reliability_30d, candidate.claim_verified, findings)
-            blocked = decide(findings) == "block"
-            scored.append(
-                CandidateServer(
-                    id=candidate.id,
-                    handle=candidate.handle,
-                    name=candidate.name,
-                    status=candidate.status,
-                    endpoint_url=candidate.endpoint_url,
-                    trust_score=trust_score,
-                    blocked=blocked,
-                    findings=findings,
-                )
+            blocked = decide(findings) == "block" or (
+                req.require_claim_verified and not candidate.claim_verified
             )
-        scored.sort(key=lambda item: (item.blocked, -item.trust_score))
+            evaluated.append(_Evaluated(candidate, findings, intel_facts, trust_score, blocked))
+
+        survivors = [index for index, item in enumerate(evaluated) if not item.blocked]
+        routing: Any = "no_safe_candidates"
+        decision: RoutingDecision | None = None
+        if survivors:
+            try:
+                decision = self.router.select(
+                    [evaluated[index].candidate.id for index in survivors],
+                    np.vstack([self._routing_context(evaluated[index]) for index in survivors]),
+                    req.risk_budget,
+                )
+            except Exception:
+                routing = "router_error"
+            else:
+                routing = {
+                    "chosen_id": evaluated[survivors[decision.chosen_index]].candidate.id,
+                    "active_mu": decision.active_mu,
+                    "mix_weight": decision.mix_weight,
+                    "risk_budget": decision.risk_budget,
+                    "expected_cost": decision.expected_cost,
+                }
+
+        telemetry: dict[int, _Telemetry] = {}
+        if decision is None:
+            order = sorted(
+                range(len(evaluated)),
+                key=lambda index: (evaluated[index].blocked, -evaluated[index].trust_score),
+            )
+        else:
+            telemetry = {
+                index: _Telemetry(
+                    probability=decision.probabilities[position],
+                    predicted_cost=decision.predicted_cost[position],
+                    active_mu=decision.active_mu,
+                    risk_budget=decision.risk_budget,
+                )
+                for position, index in enumerate(survivors)
+            }
+            order = self._routed_order(evaluated, survivors, telemetry, decision.chosen_index)
+        scored = [self._server(evaluated[index], telemetry.get(index)) for index in order]
         self._audit(
             "resolve",
             {
@@ -277,6 +349,7 @@ class TrustGate:
                 "limit": req.limit,
                 "require_live": req.require_live,
                 "source": getattr(self.wellknown, "last_source", "unknown"),
+                "routing": routing,
                 "candidates": [
                     {
                         "id": item.id,
@@ -294,9 +367,15 @@ class TrustGate:
         """Run the six-stage fail-closed execution pipeline for one tool call."""
 
         try:
-            return self._execute_pipeline(req)
+            response = self._execute_pipeline(req)
         except Exception as exc:
-            return self._internal_error(req, exc)
+            response = self._internal_error(req, exc)
+        # Routing feedback is advisory: a failure here must never change the decision.
+        try:
+            self._routing_feedback(req.server_id, response)
+        except Exception:
+            pass
+        return response
 
     def list_queue(self, status: str = "pending") -> list[QueueCase]:
         """Return review queue cases, newest first."""
@@ -432,6 +511,19 @@ class TrustGate:
 
         return eval_runner.load_latest()
 
+    def eval_history(self) -> EvalHistoryResponse | None:
+        """Read the self-improvement eval snapshots; None when no history file exists."""
+
+        if not self.history_path.is_file():
+            return None
+        payload = json.loads(self.history_path.read_text(encoding="utf-8"))
+        return EvalHistoryResponse.model_validate(payload)
+
+    def optimizer_ablation(self) -> AblationResponse:
+        """Return the cached Cancellation-Free SquareCB ablation against baseline routers."""
+
+        return AblationResponse.model_validate(cached_ablation())
+
     def get_mode(self) -> EvilMcpModeState:
         """Return the active EvilMCP fixture mode."""
 
@@ -447,7 +539,14 @@ class TrustGate:
     def close(self) -> None:
         """Close every backing store without raising."""
 
-        for component in (self.wellknown, self.egress, self.receipts, self.queue, self.audit):
+        for component in (
+            self.router,
+            self.wellknown,
+            self.egress,
+            self.receipts,
+            self.queue,
+            self.audit,
+        ):
             try:
                 component.close()
             except Exception:
@@ -906,9 +1005,77 @@ class TrustGate:
             self._session_calls[session_id] = calls
             return calls
 
+    @staticmethod
+    def _server(item: _Evaluated, telemetry: _Telemetry | None) -> CandidateServer:
+        candidate = item.candidate
+        return CandidateServer(
+            id=candidate.id,
+            handle=candidate.handle,
+            name=candidate.name,
+            status=candidate.status,
+            endpoint_url=candidate.endpoint_url,
+            trust_score=item.trust_score,
+            blocked=item.blocked,
+            findings=item.findings,
+            routing_probability=None if telemetry is None else telemetry.probability,
+            active_mu=None if telemetry is None else telemetry.active_mu,
+            predicted_cost=None if telemetry is None else telemetry.predicted_cost,
+            risk_budget=None if telemetry is None else telemetry.risk_budget,
+        )
+
+    @staticmethod
+    def _routing_context(item: _Evaluated) -> np.ndarray:
+        candidate = item.candidate
+        return candidate_context(
+            p50_latency_ms=candidate.p50_latency_ms,
+            reliability_30d=candidate.reliability_30d,
+            claim_verified=candidate.claim_verified,
+            status=candidate.status,
+            history_events=candidate.history_events,
+            kev_hits=len(item.intel.cisa_kev_hits),
+            osv_cves=len(item.intel.osv_cves),
+            shodan_ports=len(item.intel.shodan_ports),
+            shodan_cves=len(item.intel.shodan_cves),
+            pause_findings=sum(
+                1 for hit in item.findings if decide([hit]) == "pause_for_review"
+            ),
+        )
+
+    @staticmethod
+    def _routed_order(
+        evaluated: list[_Evaluated],
+        survivors: list[int],
+        telemetry: dict[int, _Telemetry],
+        chosen_index: int,
+    ) -> list[int]:
+        """Sampled arm first, other survivors by probability, then Tier 1 blocks by trust."""
+
+        chosen = survivors[chosen_index]
+        rest = sorted(
+            (index for index in survivors if index != chosen),
+            key=lambda index: (-telemetry[index].probability, -evaluated[index].trust_score),
+        )
+        excluded = sorted(
+            (index for index, item in enumerate(evaluated) if item.blocked),
+            key=lambda index: -evaluated[index].trust_score,
+        )
+        return [chosen, *rest, *excluded]
+
+    def _routing_feedback(self, server_id: str, response: ExecuteResponse) -> None:
+        """Feed the observed outcome of a routed server back into the SquareCB router."""
+
+        context = self.router.last_context(server_id)
+        if context is None:
+            return
+        # Feature index 1 is the normalized p50 latency, so the loss penalizes slow
+        # servers and adds a full unit when the sandbox was unavailable.
+        unavailable = any(item.rule_id in _UNAVAILABLE_RULES for item in response.findings)
+        loss = min(1.0, 0.5 * float(context[1]) + float(unavailable))
+        self.router.update(server_id, context, loss, _DECISION_COST[response.decision])
+
     def _resolve_findings(
         self, facts: WellknownFacts, tools: list[ToolSchema]
-    ) -> list[ThreatFinding]:
+    ) -> tuple[list[ThreatFinding], ThreatIntelFacts]:
         findings: list[ThreatFinding] = []
         intel_facts = ThreatIntelFacts()
         if not self.offline:
@@ -943,10 +1110,11 @@ class TrustGate:
                         _short(f"firewall inspection failed: {exc}"),
                     )
                 )
-        return [
+        redacted = [
             item.model_copy(update={"message": self.vault.redact(item.message)})
             for item in _dedupe(findings)
         ]
+        return redacted, intel_facts
 
     @staticmethod
     def _trust_score(reliability_30d: float, claim_verified: bool, findings: list[ThreatFinding]) -> float:

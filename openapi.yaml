@@ -246,6 +246,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/EvalReport"
+  /api/v1/evals/history:
+    get:
+      summary: Get the self-improvement eval history snapshots
+      operationId: getEvalHistory
+      responses:
+        "200":
+          description: Eval history snapshots in round order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvalHistoryResponse"
+        "404":
+          description: No eval history available
+  /api/v1/optimizer/ablation:
+    get:
+      summary: Get the cached Cancellation-Free SquareCB ablation against baseline routers
+      operationId: getOptimizerAblation
+      responses:
+        "200":
+          description: Ablation series and summary metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AblationResponse"
 components:
   securitySchemes:
     BearerAuth:
@@ -282,6 +306,14 @@ components:
         require_live:
           type: boolean
           default: true
+        risk_budget:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0.25
+        require_claim_verified:
+          type: boolean
+          default: false
     ThreatFinding:
       type: object
       required: [rule_id, severity, source, message]
@@ -313,6 +345,14 @@ components:
           type: number
         blocked:
           type: boolean
+        routing_probability:
+          type: [number, "null"]
+        active_mu:
+          type: [number, "null"]
+        predicted_cost:
+          type: [number, "null"]
+        risk_budget:
+          type: [number, "null"]
         findings:
           type: array
           items:
@@ -501,3 +541,88 @@ components:
           type: array
           items:
             type: string
+    EvalHistorySnapshot:
+      type: object
+      required: [round, phase, total_cases, policy_f1, benign_precision, adversarial_recall, false_clearance_rate, bypasses_caught, bypasses_total, new_rules_added]
+      properties:
+        round:
+          type: integer
+        phase:
+          type: string
+          enum: [before, after]
+        total_cases:
+          type: integer
+        policy_f1:
+          type: number
+        benign_precision:
+          type: number
+        adversarial_recall:
+          type: number
+        false_clearance_rate:
+          type: number
+        bypasses_caught:
+          type: integer
+        bypasses_total:
+          type: integer
+        new_rules_added:
+          type: integer
+        failing_case_ids:
+          type: array
+          items:
+            type: string
+    EvalHistoryResponse:
+      type: object
+      required: [version, snapshots]
+      properties:
+        version:
+          type: string
+        snapshots:
+          type: array
+          items:
+            $ref: "#/components/schemas/EvalHistorySnapshot"
+    AblationPolicySeries:
+      type: object
+      required: [name, cumulative_overshoot, mean_latency_ms, violation_ratio, final_overshoot, mean_loss]
+      properties:
+        name:
+          type: string
+        cumulative_overshoot:
+          type: array
+          items:
+            type: number
+        mean_latency_ms:
+          type: array
+          items:
+            type: number
+        violation_ratio:
+          type: number
+        final_overshoot:
+          type: number
+        mean_loss:
+          type: number
+    AblationResponse:
+      type: object
+      required: [rounds, seed, risk_budget, n_arms, policies, mu_trajectory, conservative_safe_mean_loss, reduction_vs_primal_dual, reduction_vs_static]
+      properties:
+        rounds:
+          type: integer
+        seed:
+          type: integer
+        risk_budget:
+          type: number
+        n_arms:
+          type: integer
+        policies:
+          type: array
+          items:
+            $ref: "#/components/schemas/AblationPolicySeries"
+        mu_trajectory:
+          type: array
+          items:
+            type: number
+        conservative_safe_mean_loss:
+          type: number
+        reduction_vs_primal_dual:
+          type: number
+        reduction_vs_static:
+          type: number
