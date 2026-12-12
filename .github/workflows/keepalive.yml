@@ -1,0 +1,14 @@
+# Keeps the Render free instance from sleeping while judges click the live URL.
+name: keepalive
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping /health
+        run: curl -fsS --retry 2 --retry-delay 15 -m 90 https://trustgate-mcp.onrender.com/health
