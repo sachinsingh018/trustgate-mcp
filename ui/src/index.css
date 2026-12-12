@@ -216,6 +216,17 @@ summary:hover {
   }
 }
 
+/* People who ask the system for more contrast get dividers, control edges and muted text one step brighter. */
+@media (prefers-contrast: more) {
+  :root {
+    --color-ink-700: #374b67;
+    --color-ink-600: #5b7190;
+    --color-ink-edge: #8596b0;
+    --color-ink-500: #9aabc1;
+    --color-ink-400: #b4c2d4;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation: none !important;
