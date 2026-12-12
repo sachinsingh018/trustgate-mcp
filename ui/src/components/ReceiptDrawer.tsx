@@ -192,6 +192,7 @@ function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
           Simulate 1-Byte Tamper: {tamper ? "ON" : "OFF"}
         </button>
       </div>
+      <p className="text-[13px] leading-5 text-ink-300">Flip one byte and watch the signature fail.</p>
       <div key={headline} className={`tg-state-flip rounded-lg border p-4 ${toneClasses(tone)}`} role="status" aria-live="polite">
         <div className="flex items-center justify-between gap-2">
           <div className="font-mono text-2xl font-black tracking-tight">{headline}</div>

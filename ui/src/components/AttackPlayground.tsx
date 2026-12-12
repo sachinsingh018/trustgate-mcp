@@ -194,7 +194,7 @@ export default function AttackPlayground({
               title="Run one call per scenario, one after another"
               className="min-h-10"
             >
-              Run all 6
+              Run all six scenarios
             </Button>
             <span className="ml-auto font-mono text-xs text-ink-400">
               evil-mcp / fetch_record / {active}
@@ -278,7 +278,7 @@ function Verdict({
           <span className="text-ink-200">Held for human review in the four-eyes queue.</span>
           {onOpenQueue ? (
             <Button variant="pause" className="ml-auto" onClick={onOpenQueue}>
-              Review it
+              Open review queue
             </Button>
           ) : null}
         </div>
@@ -311,7 +311,7 @@ function Verdict({
       <div className="flex flex-wrap items-center gap-3 border-t border-ink-700/70 pt-4">
         {receiptId ? (
           <Button variant="secondary" onClick={() => onVerify(receiptId, r)}>
-            Verify Ed25519 Receipt (1-Byte Tamper Test)
+            Verify the receipt
           </Button>
         ) : null}
         <Button variant="ghost" onClick={() => setShowOutput((v) => !v)} className="border-transparent bg-transparent">

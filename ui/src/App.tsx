@@ -34,7 +34,7 @@ const TABS: readonly TabDef[] = [
   },
   {
     id: "oversight",
-    label: "Human Oversight & Audit",
+    label: "Human review",
     helper: "Humans approve or reject held calls; every decision lands in a tamper-evident ledger.",
   },
   {

@@ -1,4 +1,4 @@
-// Single-row header: brand and plain-English promise on the left; API health, AI-built log and Admin Auth on the right.
+// Single-row header: brand, plain-English promise and the build log link on the left; API health and Admin Auth on the right.
 import { useCallback, useId, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, errorMessage, type HealthResponse } from "../api";
 import { sandboxLabel } from "./DemoRun";
@@ -273,23 +273,25 @@ export default function HeroStrip({ health }: HealthProps) {
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <ShieldMark />
           <div className="min-w-0">
-            <h1 className="text-xl font-bold leading-6 tracking-tight text-ink-100">TrustGate MCP</h1>
-            <p className="truncate text-[13px] leading-5 text-ink-400">
-              A firewall for AI tools. Block attacks, hold uncertain calls for review and sign every verdict.
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h1 className="text-xl font-bold leading-6 tracking-tight text-ink-100">TrustGate MCP</h1>
+              <button
+                type="button"
+                onClick={() => setLogOpen(true)}
+                aria-haspopup="dialog"
+                title="Open DIRECTION_LOG: every human-gated decision behind this AI-built codebase"
+                className="tg-press rounded-sm text-xs text-ink-400 underline decoration-ink-edge underline-offset-4 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+              >
+                How it was built
+              </button>
+            </div>
+            <p className="text-[13px] leading-5 text-ink-400">
+              A firewall for AI tools. Blocks attacks, holds doubtful calls for a human and signs every decision.
             </p>
           </div>
         </div>
         <nav aria-label="System controls" className="relative flex shrink-0 flex-wrap items-center gap-2 md:flex-nowrap">
           <HealthPopover health={health} />
-          <button
-            type="button"
-            onClick={() => setLogOpen(true)}
-            aria-haspopup="dialog"
-            title="Open DIRECTION_LOG: every human-gated decision behind this AI-built codebase"
-            className={`${PILL} border-ink-edge bg-ink-850 text-ink-100 hover:border-ink-400`}
-          >
-            100% AI-Built
-          </button>
           <AuthPopover />
         </nav>
       </header>
