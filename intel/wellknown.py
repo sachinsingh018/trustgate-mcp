@@ -4,6 +4,11 @@ Live calls go through the origin-bound `core.egress.EgressProxy`: the API key is
 attached host-side from the vault, DNS is pinned and SSRF-checked, and every
 request is bounded by a timeout. Resolve uses a 6 second budget; if it times
 out, the client retries as a live search (10 seconds, MCP only, live, remote).
+Resolve rows carry only a status-bucket availability signal (1 for every live
+record), so after a healthy resolve the client fetches each returned candidate's
+status record (3 seconds, in parallel) to read the measured 30 day success rate
+and p50; a failed lookup keeps the availability proxy, because reliability only
+ranks candidates and never decides allow or block.
 Successful live resolve results are cached in memory for 10 minutes and replayed
 as deep copies; failures and fixture records are never cached. If a timed-out
 resolve and its search fallback both fail, the last live result that succeeded
@@ -23,6 +28,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -45,6 +51,8 @@ _AGENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 DEFAULT_TIMEOUT_SECONDS = 15.0
 RESOLVE_TIMEOUT_SECONDS = 6.0
 SEARCH_TIMEOUT_SECONDS = 10.0
+STATUS_LOOKUP_TIMEOUT_SECONDS = 3.0
+_STATUS_LOOKUP_WORKERS = 5
 RESOLVE_CACHE_TTL_SECONDS = 600.0
 CACHED_SNAPSHOT_SOURCE = "cached_snapshot"
 _LIVE_STATUS = "live"
@@ -142,13 +150,24 @@ def _rate(value: Any) -> float:
     return min(1.0, max(0.0, rate))
 
 
-def _reliability(raw: dict[str, Any]) -> float:
+def _measured_reliability(raw: dict[str, Any]) -> Any:
+    """Return the measured 30 day success rate as sent, or None when the record has none."""
+
     observed = raw.get("observed")
     value = _first(raw, "reliability30d", "reliability_30d", "reliability")
     if value is None and isinstance(observed, dict):
         value = _first(observed, "reliability30d", "reliability_30d")
     if isinstance(value, dict):
         value = _first(value, "successRate", "success_rate", "success")
+    return value
+
+
+def _has_measured_reliability(raw: dict[str, Any]) -> bool:
+    return _maybe_float(_measured_reliability(raw)) is not None
+
+
+def _reliability(raw: dict[str, Any]) -> float:
+    value = _measured_reliability(raw)
     if value is None:
         # Search rows omit the 30 day block; their availability signal is the nearest honest proxy.
         signals = raw.get("signals")
@@ -650,10 +669,13 @@ class WellknownClient:
             response.raise_for_status()
             raw = _extract_candidates(response.json())
             candidates: list[WellknownCandidate] = []
+            proxy_ids: set[str] = set()
             for item in raw:
                 candidate = _map_candidate(item)
                 if candidate is not None:
                     candidates.append(candidate)
+                    if not _has_measured_reliability(item):
+                        proxy_ids.add(candidate.id)
             if raw and not candidates:
                 raise ValueError("wellknown resolve candidates could not be mapped")
             if require_live:
@@ -672,10 +694,65 @@ class WellknownClient:
         except Exception as exc:
             reason = self._record_failure("resolve", exc)
             raise IntelUnavailable(f"wellknown resolve unavailable: {reason}") from exc
-        results = candidates[:max_results]
+        results = self._with_measured_reliability(candidates[:max_results], proxy_ids)
         self._cache_store(cache_key, results)
         self._record("live")
         return results
+
+    def _with_measured_reliability(
+        self, candidates: list[WellknownCandidate], proxy_ids: set[str]
+    ) -> list[WellknownCandidate]:
+        """Replace the availability proxy with each candidate's measured 30 day rate and p50.
+
+        Resolve rows carry only `signals.availability`, which is 1 for every live record, so
+        all live candidates would tie at 1.0. A failed or mismatched status lookup keeps the
+        proxy: reliability ranks candidates and never decides allow or block.
+        """
+
+        targets = [index for index, item in enumerate(candidates) if item.id in proxy_ids]
+        if not targets:
+            return candidates
+        with ThreadPoolExecutor(
+            max_workers=min(len(targets), _STATUS_LOOKUP_WORKERS)
+        ) as pool:
+            measured = list(pool.map(self._measured_status, (candidates[i] for i in targets)))
+        enriched = list(candidates)
+        for index, result in zip(targets, measured):
+            if result is None:
+                continue
+            rate, p50 = result
+            update: dict[str, Any] = {"reliability_30d": rate}
+            if p50 is not None:
+                update["p50_latency_ms"] = p50
+            enriched[index] = candidates[index].model_copy(update=update)
+        return enriched
+
+    def _measured_status(self, candidate: WellknownCandidate) -> tuple[float, float | None] | None:
+        """Fetch one status record's measured rate and p50, or None on any failure."""
+
+        try:
+            agent_id = self._validate_agent_id(candidate.id)
+            response = self._request(
+                "GET",
+                f"{self.base_url}/agents/{agent_id}/status",
+                timeout=STATUS_LOOKUP_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            record = _extract_single(response.json())
+            if record is None:
+                raise ValueError("missing agent record")
+            if agent_id not in {_as_str(record.get("id")), _as_str(record.get("handle"))}:
+                raise ValueError("wellknown status id mismatch")
+            value = _measured_reliability(record)
+            if _maybe_float(value) is None:
+                return None
+            return _rate(value), _p50_latency(record)
+        except Exception as exc:
+            _log.info(
+                "wellknown status lookup failed; keeping the availability proxy: %s",
+                _safe_reason(exc),
+            )
+            return None
 
     def _resolve_via_search(
         self,

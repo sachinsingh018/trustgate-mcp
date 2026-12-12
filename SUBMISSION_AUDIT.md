@@ -127,14 +127,15 @@ Removed from this list because rivals also have them: signed receipts and in-bro
 - **Keyless try-it in under a minute:** Basanos, Sealbound, RedactGate and Probation each have one judge-facing button that proves the claim.
 - **Wellknown reliability:** our record is `recently_observed` at 4 of 8 checks (50%), "4 recent checks failed", last ok 17:27Z. Probation 17/17, ChemStack 20/20, Sealbound 14/14 are live. `robots.txt` now allows crawlers, yet checks still fail; cause not established. Our record declares only `http` and `openapi`; `/.well-known/agent-card.json` and `/mcp` return 404.
 - **Presentation and business:** TenderOS and Sealbound ship decks with revenue models and competitor tables; we ship nothing yet.
-- **README overclaims a judge will catch:** "anchored in Sigstore Rekor" while live receipts show `rekor_verified: false`; "1,076 pytest" vs 1,079; no LICENSE file; README leads with Sandcovery while `/health` shows `boxlite`; clean calls paused by `RULE_LLM_CHECKER_UNAVAILABLE` with no label explaining why.
+- **README overclaims a judge would have caught (fixed in `6979d99`, live after redeploy):** "anchored in Sigstore Rekor" while live receipts show `rekor_verified: false` (README, SPEC and the server card now say the anchor is not yet live); a stale test count; no LICENSE file (MIT added); README led with Sandcovery while `/health` shows `boxlite` (now explained); clean calls paused by `RULE_LLM_CHECKER_UNAVAILABLE` (README now says this is fail-closed by design; the UI still has no label).
+- **Resolve ranking looked decorative (fixed in `1301d85` and the follow-up):** every candidate first scored 0.0, then 1.0, because resolve rows carry only a status-bucket availability signal; resolve now reads each candidate's measured 30 day rate from its status record.
 - **Story:** we still read as a feature list (calibrator's words); TenderOS and Sealbound each have one user and one moment.
 
 ## 7. Our scorecard against the rubric (current state, self-assessed; INFERENCE on scores)
 
 | Criterion | Evidence we have | Gaps | Rough score if submitted today |
 |---|---|---|---|
-| Application of technology | Live URL, public repo, 1,079 passing tests, 120-case eval, real stdio client test, live BoxLite and Sandcovery, signed receipts accepted by Wellknown, ML gate with ablation | no demo video yet; Wellknown key not attached; hero strip says 1,050 tests, now 1,079 | 4 to 5 once the video exists; 1 to 2 without it |
+| Application of technology | Live URL, public repo, 1,101 passing tests, 120-case eval, real stdio client test, live BoxLite and Sandcovery, signed receipts accepted by Wellknown, ML gate with ablation | no demo video yet; Wellknown key not attached; check the hero strip test count against the README (1,101) | 4 to 5 once the video exists; 1 to 2 without it |
 | Presentation | none produced yet | **video, PDF deck, cover image, form text all missing**; no market analysis, revenue model, roadmap or competitive analysis anywhere in the repo | **at risk, the largest gap** |
 | Business value | a real, quantified problem (Wellknown: 0.41% verified owners); a clear buyer story is possible | no stated customer, market size, pricing or revenue path; no adoption plan beyond `mcp.json` | 2 to 3 until written |
 | Originality | taint tracking, dual sandbox, honest eval, teach-once policy | crowded lane; differences not yet stated anywhere a judge will see them | 3 to 4 if the differences are shown, 2 to 3 if not |
@@ -145,7 +146,7 @@ Expected gains are in rubric points out of 20 (INFERENCE, based on `COMPETITOR_T
 
 | Rank | Action | Owner | Hours | Expected gain | Gain per hour |
 |---|---|---|---|---|---|
-| 1 | **Fix README truth gaps:** reword the Rekor line to what is live (or ship the anchor), test count 1,079, add an MIT LICENSE, say "BoxLite live by default, Sandcovery one setting away", label the LLM-checker pause in the UI as fail-closed by design | omp, director approves | 0.5 | protects A 4 and O 4; avoids a credibility hit | highest |
+| 1 | **Done (`6979d99`):** README, SPEC and server card Rekor wording, MIT LICENSE, BoxLite/Sandcovery wording, README note on the LLM-checker pause. Still open: a UI label on that pause | omp | 0.2 left | protects A 4 and O 4 | highest |
 | 2 | **Business slides:** sourced market size, buyer, pricing unit (per protected agent or per call), adoption path (one line in `mcp.json`), roadmap, plus a **competitive slide** naming Probation, Basanos, Sealbound, AskFirst and preflight-mcp with only the five verified differences in section 6 | omp drafts, director approves | 1.5 | P 3 to 4 or 5, B 3 to 4: +2 to +3 | about 1.5 to 2 per hour |
 | 3 | **Video 4:00 to 4:45** following the beats below; must exist to submit at all | director records, omp scripts | 3 | P 2 to 3 baseline (+1), and unlocks the +2 from rank 2 | about 1 per hour |
 | 4 | **Keyless try-it first:** make the race or Lethal Trifecta demo the first thing on the page, one click, under 60 s, with the receipt verify next to it; keep the eval button out of the hero | omp | 1 | A 4 to 5 becomes plausible | about 0.5 to 1 per hour |

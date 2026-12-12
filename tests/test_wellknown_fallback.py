@@ -90,6 +90,12 @@ def _search_payload() -> dict[str, object]:
     }
 
 
+def _is_status_lookup(request: httpx.Request) -> bool:
+    """Reliability lookups for rows without a measured rate (see test_wellknown_reliability_fallback)."""
+
+    return request.url.path.endswith("/status")
+
+
 def _resolve_server_error(request: httpx.Request) -> httpx.Response:
     return httpx.Response(500, request=request, json={"error": "internal"})
 
@@ -253,6 +259,8 @@ def test_resolve_cache_expires_after_ttl(monkeypatch):
     clock = _Clock()
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if _is_status_lookup(request):
+            return httpx.Response(404, request=request)
         calls.append(request)
         return httpx.Response(200, request=request, json=_resolve_payload())
 
@@ -293,6 +301,8 @@ class _Outage:
         self.calls: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if _is_status_lookup(request):
+            return httpx.Response(404, request=request)
         self.calls.append(request)
         if self.down:
             raise httpx.ReadTimeout("slow", request=request)

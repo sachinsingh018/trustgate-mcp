@@ -114,6 +114,10 @@ def test_wellknown_live_resolve_uses_pinned_egress_and_live_shape(monkeypatch):
     captured: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/status"):
+            # Reliability lookups for rows without a measured rate; covered in
+            # tests/test_wellknown_reliability_fallback.py.
+            return httpx.Response(404, request=request)
         captured["method"] = request.method
         captured["ip"] = request.url.host
         captured["host"] = request.headers.get("host")

@@ -88,13 +88,13 @@ Watch list: **Groundtruth** is the only rival with real BoxLite depth (native SD
 | **Total** | **13** | **14** | | |
 
 What a blind judge tripped on (each re-checked by the orchestrator):
-- README line 6 and the diagram say receipts are "anchored in Sigstore Rekor"; a live receipt (`rcpt_5eaf8881...`) shows `rekor_verified: false` (VERIFIED). Overclaim; fix the wording or ship the anchor.
-- README says "1,076 pytest passing"; the team figure is 1,079 (VERIFIED README text). Small, but judges compare numbers.
+- README line 6 and the diagram say receipts are "anchored in Sigstore Rekor"; a live receipt (`rcpt_5eaf8881...`) shows `rekor_verified: false` (VERIFIED). Overclaim; fixed in `6979d99` (README, SPEC and server card now say the anchor is not yet live).
+- README said "1,076 pytest passing" while the suite had more tests (VERIFIED README text at the time). Fixed: the README now states the current passing count.
 - No LICENSE file in the repo; GitHub reports `license: null` (VERIFIED). Most rivals ship MIT.
 - `/api/v1/evals/latest` returns "no eval report available" while `/evals/history` shows rounds (VERIFIED). The in-app eval needs admin (calibrator saw 401).
-- Two recent audit entries carry `RULE_LLM_CHECKER_UNAVAILABLE` (VERIFIED): a clean call paused because the LLM checker had no key. Correct fail-closed behaviour, but it looks like a bug to a judge with no label.
+- Two recent audit entries carry `RULE_LLM_CHECKER_UNAVAILABLE` (VERIFIED): a clean call paused because the enabled LLM checker failed (timeout, API error or malformed answer). Correct fail-closed behaviour, but it looks like a bug to a judge with no label.
 - `/health` reports `sandbox_backend: boxlite` while the README leads with Sandcovery live (VERIFIED). Explain that both run behind `SANDBOX_BACKEND`, or show Sandcovery.
-- Resolve returned five candidates all at `trust_score 0.0` (calibrator, not re-checked): the ranking looks decorative.
+- Resolve returned five candidates all at `trust_score 0.0` (calibrator): the ranking looks decorative. Fixed after this teardown: resolve now reads each candidate's measured 30 day rate from its Wellknown status record.
 
 What impressed the blind judge: the config scanner (real `GITHUB_TOKEN` finding, F grade), the race block with a valid Ed25519 receipt and an audit chain that verifies (`/api/v1/audit/verify` returned `valid: true`, 35 entries, VERIFIED), and the README's honest 11.8% unseen catch rate.
 
