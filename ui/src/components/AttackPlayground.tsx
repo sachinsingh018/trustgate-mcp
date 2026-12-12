@@ -2,7 +2,6 @@ import { useCallback, useState } from "react";
 import {
   api,
   EVIL_MODES,
-  errorMessage,
   freshSessionId,
   type Decision,
   type EvilMode,
@@ -21,6 +20,7 @@ import {
   toneClasses,
   type Tone,
 } from "./ui";
+import { interruption, sandboxLabel, useDemoRun } from "./DemoRun";
 import ReceiptDrawer from "./ReceiptDrawer";
 import LatencyWaterfall from "./LatencyWaterfall";
 import VaultTracePanel from "./VaultTracePanel";
@@ -66,7 +66,7 @@ function verdictSubtitle(r: ExecuteResponse): string {
 
 interface Shot {
   at: number;
-  mode: EvilMode | null;
+  mode: EvilMode;
   elapsedMs: number;
   response: ExecuteResponse;
 }
@@ -78,14 +78,15 @@ interface VerifyTarget {
 
 interface SweepRow {
   mode: EvilMode;
-  status: "pending" | "running" | "done";
   response?: ExecuteResponse;
   elapsedMs?: number;
 }
 
 /** One fixed fetch_record call with `mode` borrowed for this request only; the shared server mode never changes. */
-function executeOnce(mode: EvilMode) {
-  return api.runScenario(mode, freshSessionId("ui"));
+async function executeOnce(mode: EvilMode, signal: AbortSignal): Promise<Shot> {
+  const start = performance.now();
+  const response = await api.runScenario(mode, freshSessionId("ui"), signal);
+  return { at: Date.now(), mode, response, elapsedMs: Math.round(performance.now() - start) };
 }
 
 /** Fire one tool call at the synthetic EvilMCP server and read TrustGate's signed verdict. */
@@ -99,54 +100,30 @@ export default function AttackPlayground({
   className?: string;
 }) {
   const [active, setActive] = useState<EvilMode>("clean");
-  const [firing, setFiring] = useState(false);
-  const [fireError, setFireError] = useState<string | null>(null);
-  const [shot, setShot] = useState<Shot | null>(null);
-  const [sweeping, setSweeping] = useState(false);
+  const { run, reset, busy, result: shot, feedback } = useDemoRun<Shot | null>(onLedgerChange);
   const [sweepRows, setSweepRows] = useState<SweepRow[]>([]);
-  const [sweepError, setSweepError] = useState<string | null>(null);
   const [verifyTarget, setVerifyTarget] = useState<VerifyTarget | null>(null);
-
-  const busy = firing || sweeping;
   const closeVerify = useCallback(() => setVerifyTarget(null), []);
+  const sweeping = busy && sweepRows.length > 0;
+  const issue = shot && interruption(shot.response.findings.map((f) => f.rule_id));
 
-  const fire = async (): Promise<void> => {
-    const mode = active;
-    setFiring(true);
-    setFireError(null);
-    const started = performance.now();
-    try {
-      const response = await executeOnce(mode);
-      setShot({ at: Date.now(), mode, elapsedMs: Math.round(performance.now() - started), response });
-      onLedgerChange();
-    } catch (err) {
-      setFireError(errorMessage(err));
-    } finally {
-      setFiring(false);
-    }
+  const fire = () => {
+    setSweepRows([]);
+    void run((signal) => executeOnce(active, signal));
   };
 
-  const runSweep = async (): Promise<void> => {
-    if (busy) return;
-    setSweeping(true);
-    setSweepError(null);
-    setSweepRows(EVIL_MODES.map((mode): SweepRow => ({ mode, status: "pending" })));
-    try {
-      for (const mode of EVIL_MODES) {
-        setSweepRows((rows) => rows.map((row): SweepRow => (row.mode === mode ? { ...row, status: "running" } : row)));
-        const started = performance.now();
-        const response = await executeOnce(mode);
-        const elapsedMs = Math.round(performance.now() - started);
-        setSweepRows((rows) =>
-          rows.map((row): SweepRow => (row.mode === mode ? { ...row, status: "done", response, elapsedMs } : row)),
-        );
+  const runSweep = () => {
+    // A retry resumes at the first unfinished mode, never replays completed calls.
+    let index = 0;
+    setSweepRows(EVIL_MODES.map((mode) => ({ mode })));
+    void run(async (signal) => {
+      for (; index < EVIL_MODES.length; index++) {
+        signal.throwIfAborted();
+        const next = await executeOnce(EVIL_MODES[index], signal);
+        setSweepRows((rows) => rows.map((row) => row.mode === next.mode ? next : row));
       }
-    } catch (err) {
-      setSweepError(errorMessage(err));
-    } finally {
-      onLedgerChange();
-      setSweeping(false);
-    }
+      return null;
+    });
   };
 
   return (
@@ -154,7 +131,7 @@ export default function AttackPlayground({
       <Panel
         id="attack-playground"
         title="Fool the Firewall"
-        subtitle="Pick how the test MCP server behaves, run one tool call, and see what TrustGate decides."
+        subtitle="Choose a server behavior and send one call through TrustGate."
         className={className}
       >
         <div className="flex flex-col gap-5">
@@ -171,9 +148,15 @@ export default function AttackPlayground({
                     aria-pressed={isActive}
                     disabled={busy}
                     title={mode}
-                    onClick={() => setActive(mode)}
+                    onClick={() => {
+                      if (mode !== active) {
+                        reset();
+                        setSweepRows([]);
+                        setActive(mode);
+                      }
+                    }}
                     className={`tg-press rounded-lg px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-signal disabled:cursor-not-allowed ${
-                      isActive ? "bg-ink-700 shadow-[inset_0_0_0_1px_rgb(203_213_225/0.18)]" : "hover:bg-ink-800/80"
+                      isActive ? "bg-signal/10 ring-1 ring-inset ring-signal/60" : "hover:bg-ink-800/80"
                     } ${busy && !isActive ? "opacity-50" : ""}`}
                   >
                     <span className="flex items-center gap-2">
@@ -195,9 +178,9 @@ export default function AttackPlayground({
           <div className="flex flex-wrap items-center gap-3">
             <Button
               variant="primary"
-              busy={firing}
+              busy={busy && !sweeping}
               disabled={sweeping}
-              onClick={() => void fire()}
+              onClick={fire}
               title="Send one fetch_record call to the test server through TrustGate"
               className="min-h-10 px-5 text-sm"
             >
@@ -207,7 +190,7 @@ export default function AttackPlayground({
               variant="ghost"
               busy={sweeping}
               disabled={busy}
-              onClick={() => void runSweep()}
+              onClick={runSweep}
               title="Run one call per scenario, one after another"
               className="min-h-10"
             >
@@ -218,7 +201,8 @@ export default function AttackPlayground({
             </span>
           </div>
 
-          {fireError ? <ErrorBanner title="Tool call failed" message={fireError} /> : null}
+          {feedback}
+          {issue && <ErrorBanner message={`${issue} Retrying starts a new call, not an approval.`} onRetry={fire} />}
 
           {shot ? (
             <Verdict
@@ -227,25 +211,14 @@ export default function AttackPlayground({
               onOpenQueue={onOpenQueue}
               onVerify={(receiptId, execution) => setVerifyTarget({ receiptId, execution })}
             />
-          ) : (
-            <div className="flex min-h-40 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-ink-700 px-6 py-10 text-center">
-              {firing ? (
-                <span className="inline-flex items-center gap-2 text-sm text-ink-300">
-                  <Spinner /> Routing through the firewall
-                </span>
-              ) : (
-                <>
-                  <span className="text-sm text-ink-300">The verdict will appear here.</span>
-                  <span className="text-xs text-ink-400">
-                    Try Clean lookup first, then a Rug pull to see the difference.
-                  </span>
-                </>
-              )}
+          ) : sweepRows.length ? (
+            <Scoreboard rows={sweepRows} busy={busy} />
+          ) : !feedback ? (
+            <div className="flex min-h-32 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-ink-600 bg-ink-950/50 px-4 py-6 text-center">
+              <span className="text-sm font-medium text-ink-200">Awaiting a tool call</span>
+              <span className="text-xs text-ink-400">Start with Clean lookup, then compare it with Rug pull.</span>
             </div>
-          )}
-
-          {sweepRows.length > 0 ? <Scoreboard rows={sweepRows} /> : null}
-          {sweepError ? <ErrorBanner title="Sweep stopped" message={sweepError} /> : null}
+          ) : null}
         </div>
       </Panel>
       {verifyTarget !== null ? (
@@ -273,7 +246,6 @@ function Verdict({
   const { response: r } = shot;
   const tone = DECISION_TONE[r.decision];
   const receiptId = r.receipt_id;
-  const preview = r.output === null || r.output === undefined ? "(no output)" : JSON.stringify(r.output, null, 2);
 
   return (
     <div className="flex flex-col gap-5">
@@ -281,9 +253,9 @@ function Verdict({
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
           <span className={`text-4xl font-black tracking-tight ${TONE_TEXT[tone]}`}>{VERDICT_WORD[r.decision]}</span>
           <span className="text-xs text-ink-300">
-            {shot.mode ? MODE_INFO[shot.mode].label : "unknown scenario"} · {shot.elapsedMs} ms · {r.sandbox_backend}{" "}
-            sandbox
+            {MODE_INFO[shot.mode].label} · {shot.elapsedMs} ms
           </span>
+          <span className="ml-auto"><Badge>{sandboxLabel(r.sandbox_backend)}</Badge></span>
         </div>
         <p className="mt-2 text-sm text-ink-100">{verdictSubtitle(r)}</p>
         {r.findings.length > 0 ? (
@@ -351,14 +323,15 @@ function Verdict({
       </div>
       {showOutput ? (
         <pre className="tg-scroll max-h-56 overflow-auto rounded-lg border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-300">
-          {preview}
+          {r.output == null ? "(no output)" : JSON.stringify(r.output, null, 2)}
         </pre>
       ) : null}
     </div>
   );
 }
 
-function Scoreboard({ rows }: { rows: SweepRow[] }) {
+function Scoreboard({ rows, busy }: { rows: SweepRow[]; busy: boolean }) {
+  const running = busy ? rows.find((row) => !row.response) : null;
   const decisions = rows.flatMap((row) => (row.response ? [row.response.decision] : []));
   const count = (decision: Decision) => decisions.filter((d) => d === decision).length;
   return (
@@ -382,12 +355,12 @@ function Scoreboard({ rows }: { rows: SweepRow[] }) {
                   <span className="truncate text-[11px] text-ink-400">LLM checker gave no verdict, held (fail closed)</span>
                 ) : null}
               </span>
-            ) : row.status === "running" ? (
+            ) : row === running ? (
               <span className="inline-flex items-center gap-2 text-ink-300">
                 <Spinner /> running
               </span>
             ) : (
-              <span className="text-ink-400">queued</span>
+              <span className="text-ink-400">{busy ? "Queued" : "Not run"}</span>
             )}
             <span className="ml-auto font-mono text-[11px] tabular-nums text-ink-400">
               {row.elapsedMs !== undefined ? `${row.elapsedMs} ms` : ""}

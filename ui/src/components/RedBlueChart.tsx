@@ -5,9 +5,9 @@ import type { EvalHistorySnapshot, EvalReport } from "../api";
 import { Badge, Button, Empty, ErrorBanner, Hash, Panel, Spinner, Stat, UnlockPrompt, pct, usePoll } from "./ui";
 
 const COLORS = {
-  crimson: "#ef4444",
-  emerald: "#10b981",
-  sky: "#38bdf8",
+  crimson: "var(--color-threat)",
+  emerald: "var(--color-safe)",
+  sky: "var(--color-signal)",
   axis: "#8596b0",
   grid: "#1e2a3d",
   tooltipBg: "#0b111c",
@@ -17,8 +17,12 @@ const AXIS_TICK = { fill: COLORS.axis, fontSize: 11 } as const;
 const TOOLTIP_STYLE = { background: COLORS.tooltipBg, border: `1px solid ${COLORS.grid}` } as const;
 
 const PHASE_ORDER: Record<EvalHistorySnapshot["phase"], number> = { before: 0, after: 1 };
+/** Before and after points sit this far either side of their round tick, so the sawtooth reads as one step per round. */
+const PHASE_OFFSET = 0.2;
 
 interface ChartRow {
+  /** Numeric x position: round ± PHASE_OFFSET. */
+  x: number;
   label: string;
   bypass: number;
   precision: number;
@@ -34,10 +38,17 @@ interface RoundSummary {
   addedCases: number;
 }
 
+/** Keeps at most `max` evenly spaced values so round labels never collide on a narrow axis. */
+function thinTicks(values: number[], max = 8): number[] {
+  const step = Math.max(1, Math.ceil(values.length / max));
+  return values.filter((_, i) => i % step === 0);
+}
+
 /** Sorts snapshots into the sawtooth order (round, then before/after) and derives one summary per round. */
-function buildSeries(raw: EvalHistorySnapshot[]): { rows: ChartRow[]; rounds: RoundSummary[] } {
+function buildSeries(raw: EvalHistorySnapshot[]) {
   const ordered = [...raw].sort((a, b) => a.round - b.round || PHASE_ORDER[a.phase] - PHASE_ORDER[b.phase]);
   const rows: ChartRow[] = ordered.map((snap) => ({
+    x: snap.round + (snap.phase === "before" ? -PHASE_OFFSET : PHASE_OFFSET),
     label: `R${snap.round} ${snap.phase}`,
     bypass: snap.false_clearance_rate * 100,
     precision: snap.benign_precision * 100,
@@ -52,7 +63,14 @@ function buildSeries(raw: EvalHistorySnapshot[]): { rows: ChartRow[]; rounds: Ro
     const prevTotal = idx > 0 ? ordered[idx - 1].total_cases : before.total_cases;
     return { round, before, after, addedCases: after.total_cases - prevTotal };
   });
-  return { rows, rounds };
+  const roundNumbers = rounds.map((r) => r.round);
+  return {
+    rows,
+    rounds,
+    xDomain: [(roundNumbers[0] ?? 0) - 0.5, (roundNumbers[roundNumbers.length - 1] ?? 0) + 0.5] as [number, number],
+    xTicks: thinTicks(roundNumbers),
+    latestBypass: rounds.length > 0 ? rounds[rounds.length - 1].after.false_clearance_rate : 0,
+  };
 }
 
 /** Maps a 404 to null so "no data yet" is a normal state rather than an error. */
@@ -73,11 +91,11 @@ function Loading({ label }: { label: string }) {
 }
 
 function SnapshotTooltip({ active, label, rows }: { active?: boolean; label?: string | number; rows: ChartRow[] }) {
-  const row = active ? rows.find((r) => r.label === label) : undefined;
+  const row = active ? rows.find((r) => r.x === label) : undefined;
   if (!row) return null;
   const s = row.snap;
   return (
-    <div className="rounded-md px-3 py-2 font-mono text-[11px] leading-5 text-ink-100 shadow-xl" style={TOOLTIP_STYLE}>
+    <div className="max-w-60 rounded-lg px-3 py-2 font-mono text-[11px] leading-5 text-ink-100 shadow-xl" style={TOOLTIP_STYLE}>
       <div className="mb-1 font-semibold">{row.label}</div>
       <div>
         <span className="text-ink-400">total_cases</span> {s.total_cases}
@@ -109,7 +127,7 @@ function RoundCard({ summary }: { summary: RoundSummary }) {
     >
       <span className="font-mono font-semibold text-ink-100">Round {round}:</span>{" "}
       <span className={`font-mono ${closed ? "text-safe" : "text-threat"}`}>
-        {`${pct(before.false_clearance_rate)} -> ${pct(after.false_clearance_rate)}`}
+        {`${pct(before.false_clearance_rate)} → ${pct(after.false_clearance_rate)}`}
       </span>{" "}
       bypass, <span className="font-mono">{`+${addedCases}`}</span> golden cases (
       <span className="font-mono">{after.total_cases}</span> total),{" "}
@@ -195,6 +213,7 @@ export default function RedBlueChart({
   const canRun = token.trim() !== "";
 
   const startRun = async () => {
+    if (!canRun || running) return;
     startedAt.current = performance.now();
     setElapsedMs(0);
     setRunError(null);
@@ -202,6 +221,8 @@ export default function RedBlueChart({
     try {
       const report = await api.runEvals(token);
       setLiveRun(report);
+      history.reload();
+      latest.reload();
       onLedgerChange();
     } catch (err) {
       setRunError(errorMessage(err));
@@ -212,15 +233,34 @@ export default function RedBlueChart({
   };
 
   let historyBody: ReactNode;
-  if (history.error) {
-    historyBody = <ErrorBanner title="eval history" message={errorMessage(history.error)} />;
+  if (history.error && history.data === null) {
+    historyBody = (
+      <ErrorBanner
+        title="Eval history unavailable"
+        message={errorMessage(history.error)}
+        onRetry={history.reload}
+        busy={history.loading}
+      />
+    );
   } else if (history.loading && history.data === null) {
-    historyBody = <Loading label="Loading eval history" />;
+    historyBody = (
+      <div role="status" className="flex h-[240px] items-center justify-center gap-2 text-xs text-ink-400">
+        <Spinner /> Loading eval history
+      </div>
+    );
   } else if (series.rows.length === 0) {
-    historyBody = <Empty>No eval history yet</Empty>;
+    historyBody = <Empty>No eval history yet. Run the live suite to record the first round.</Empty>;
   } else {
     historyBody = (
       <div className="flex flex-col gap-3">
+        {history.error ? (
+          <ErrorBanner
+            title="Refresh failed"
+            message={errorMessage(history.error)}
+            onRetry={history.reload}
+            busy={history.loading}
+          />
+        ) : null}
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-ink-300">
             <span className="inline-flex items-center gap-1.5">
@@ -236,67 +276,77 @@ export default function RedBlueChart({
               Adversarial recall
             </span>
           </div>
-          <Badge tone="safe" mono>
-            invariant: 0.0% false clearance
+          <Badge tone={series.latestBypass === 0 ? "safe" : "threat"} mono>
+            invariant: {pct(series.latestBypass)} false clearance
           </Badge>
         </div>
 
-        <ResponsiveContainer width="100%" height={240}>
-          <LineChart data={series.rows} margin={{ top: 14, right: 20, bottom: 8, left: 4 }}>
-            <CartesianGrid stroke={COLORS.grid} strokeDasharray="3 3" vertical={false} />
-            <XAxis
-              dataKey="label"
-              interval={0}
-              padding={{ left: 24, right: 24 }}
-              tickMargin={10}
-              tick={AXIS_TICK}
-              stroke={COLORS.grid}
-              tickLine={false}
-            />
-            <YAxis
-              domain={[0, 100]}
-              ticks={[0, 25, 50, 75, 100]}
-              tickFormatter={(v: number) => `${v}%`}
-              tick={AXIS_TICK}
-              stroke={COLORS.grid}
-              tickLine={false}
-              width={44}
-            />
-            <Tooltip
-              content={(p) => <SnapshotTooltip active={p.active} label={p.label} rows={series.rows} />}
-              cursor={{ stroke: COLORS.grid }}
-            />
-            <ReferenceLine y={0} stroke={COLORS.emerald} strokeDasharray="4 4" strokeWidth={1.5} />
-            <Line
-              dataKey="bypass"
-              name="Bypass rate (false clearance)"
-              type="linear"
-              stroke={COLORS.crimson}
-              strokeWidth={2}
-              dot={{ r: 3, fill: COLORS.crimson, strokeWidth: 0 }}
-              isAnimationActive={false}
-            />
-            <Line
-              dataKey="precision"
-              name="Benign precision"
-              type="linear"
-              stroke={COLORS.emerald}
-              strokeWidth={2}
-              dot={{ r: 3, fill: COLORS.emerald, strokeWidth: 0 }}
-              isAnimationActive={false}
-            />
-            <Line
-              dataKey="recall"
-              name="Adversarial recall"
-              type="linear"
-              stroke={COLORS.sky}
-              strokeWidth={1.5}
-              strokeDasharray="5 4"
-              dot={{ r: 2.5, fill: COLORS.sky, strokeWidth: 0 }}
-              isAnimationActive={false}
-            />
-          </LineChart>
-        </ResponsiveContainer>
+        <div
+          role="img"
+          aria-label={`Bypass, precision and recall across ${series.rounds.length} rounds`}
+          className="h-[240px] w-full min-w-0"
+        >
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={series.rows} margin={{ top: 14, right: 20, bottom: 8, left: 4 }}>
+              <CartesianGrid stroke={COLORS.grid} strokeDasharray="3 3" vertical={false} />
+              <XAxis
+                dataKey="x"
+                type="number"
+                domain={series.xDomain}
+                ticks={series.xTicks}
+                allowDecimals={false}
+                tickFormatter={(v: number) => `R${v}`}
+                tickMargin={10}
+                tick={AXIS_TICK}
+                stroke={COLORS.grid}
+                tickLine={false}
+              />
+              <YAxis
+                domain={[0, 100]}
+                ticks={[0, 25, 50, 75, 100]}
+                tickFormatter={(v: number) => `${v}%`}
+                tick={AXIS_TICK}
+                stroke={COLORS.grid}
+                tickLine={false}
+                width={44}
+              />
+              <Tooltip
+                isAnimationActive={false}
+                content={(p) => <SnapshotTooltip active={p.active} label={p.label} rows={series.rows} />}
+                cursor={{ stroke: COLORS.grid }}
+              />
+              <ReferenceLine y={0} stroke={COLORS.emerald} strokeDasharray="4 4" strokeWidth={1.5} />
+              <Line
+                dataKey="bypass"
+                name="Bypass rate (false clearance)"
+                type="linear"
+                stroke={COLORS.crimson}
+                strokeWidth={2}
+                dot={{ r: 3, fill: COLORS.crimson, strokeWidth: 0 }}
+                isAnimationActive={false}
+              />
+              <Line
+                dataKey="precision"
+                name="Benign precision"
+                type="linear"
+                stroke={COLORS.emerald}
+                strokeWidth={2}
+                dot={{ r: 3, fill: COLORS.emerald, strokeWidth: 0 }}
+                isAnimationActive={false}
+              />
+              <Line
+                dataKey="recall"
+                name="Adversarial recall"
+                type="linear"
+                stroke={COLORS.sky}
+                strokeWidth={1.5}
+                strokeDasharray="5 4"
+                dot={{ r: 2.5, fill: COLORS.sky, strokeWidth: 0 }}
+                isAnimationActive={false}
+              />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {series.rounds.map((summary) => (
             <RoundCard key={summary.round} summary={summary} />
@@ -308,14 +358,21 @@ export default function RedBlueChart({
 
   let resultBody: ReactNode;
   const shown = liveRun ?? latest.data;
-  if (shown) {
+  if (latest.error) {
+    resultBody = (
+      <ErrorBanner
+        title="Last eval run unavailable"
+        message={errorMessage(latest.error)}
+        onRetry={latest.reload}
+        busy={latest.loading}
+      />
+    );
+  } else if (shown) {
     resultBody = <EvalResultCard report={shown} source={liveRun ? "live run" : "last recorded run"} />;
-  } else if (latest.error) {
-    resultBody = <ErrorBanner title="last eval run" message={errorMessage(latest.error)} />;
   } else if (latest.loading) {
     resultBody = <Loading label="Loading last eval run" />;
   } else {
-    resultBody = <Empty>No eval run yet. Run the live suite below.</Empty>;
+    resultBody = <Empty>No eval run recorded yet. Run the live suite to produce one.</Empty>;
   }
 
   const seconds = (elapsedMs / 1000).toFixed(1);
@@ -324,11 +381,11 @@ export default function RedBlueChart({
     <Panel
       id="red-blue"
       title="Red Team vs. Blue Team Self-Improvement"
-      subtitle="Each round, AI attackers hunt for bypasses, defenders add rules, and all 120 cases re-run. Bypasses end at 0.0%."
+      subtitle="Each round, attackers search for bypasses, defenders add rules, and all 120 golden cases re-run until bypasses reach 0.0%."
       className={className}
     >
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        <div className="flex flex-col gap-4 xl:col-span-7">{historyBody}</div>
+        <div className="flex min-w-0 flex-col gap-4 xl:col-span-7">{active && historyBody}</div>
 
         <div className="flex flex-col gap-3 border-t border-ink-700/70 pt-5 xl:col-span-5 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0">
           <div className="flex flex-wrap items-center gap-3">
@@ -339,12 +396,19 @@ export default function RedBlueChart({
               onClick={() => void startRun()}
               title={canRun ? "Run the 120-case eval against the live gateway" : "Unlock Admin Auth in the header first"}
             >
-              {running ? "Running" : "Run Live 120-Case Eval"}
+              {running ? "Running eval" : "Run Live 120-Case Eval"}
             </Button>
             {running ? <span className="font-mono text-[11px] tabular-nums text-ink-300">elapsed {seconds}s</span> : null}
             <UnlockPrompt action="run the eval" />
           </div>
-          {runError ? <ErrorBanner title="eval run failed" message={runError} /> : null}
+          {running ? (
+            <p className="text-[11px] leading-5 text-ink-400">
+              Each case calls the live gateway, so a full run can take a while. Results appear here when it finishes.
+            </p>
+          ) : null}
+          {runError ? (
+            <ErrorBanner title="Eval run failed" message={runError} onRetry={() => void startRun()} busy={running} />
+          ) : null}
           {resultBody}
         </div>
       </div>

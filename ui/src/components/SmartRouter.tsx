@@ -65,7 +65,15 @@ function Meter({ label, value, text, tone }: { label: string; value: number | nu
         <span>{label}</span>
         <span className="font-mono text-xs text-ink-100">{text}</span>
       </div>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink-700">
+      <div
+        role="meter"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={1}
+        aria-valuenow={value ?? undefined}
+        aria-valuetext={text}
+        className="h-1.5 w-full overflow-hidden rounded-full bg-ink-700"
+      >
         <div className={`h-full rounded-full ${BAR_CLASS[tone]}`} style={{ width: `${width}%` }} />
       </div>
     </div>
@@ -157,7 +165,7 @@ export default function SmartRouter({ className, active }: { className?: string;
   const [showDetails, setShowDetails] = useState(false);
 
   // usePoll aborts the in-flight request whenever `query` changes, so a newer submit cancels the previous one.
-  const { data, error, loading } = usePoll(
+  const { data, error, loading, reload } = usePoll(
     (signal) =>
       api.resolve(
         { need: query.need, limit: RESOLVE_LIMIT, require_live: true, risk_budget: RISK_BUDGET },
@@ -170,7 +178,7 @@ export default function SmartRouter({ className, active }: { className?: string;
 
   const runQuery = (need: string) => {
     const trimmed = need.trim();
-    if (trimmed === "") return;
+    if (!trimmed || (loading && trimmed === query.need)) return;
     setDraft(trimmed);
     setQuery({ need: trimmed });
   };
@@ -185,43 +193,34 @@ export default function SmartRouter({ className, active }: { className?: string;
   let results: ReactNode;
   if (failClosed) {
     results = (
-      <div role="alert" className="flex flex-col gap-1 rounded-md border border-threat/60 bg-threat/10 px-3 py-2.5">
-        <span className="text-xs font-bold uppercase tracking-[0.18em] text-threat">FAIL-CLOSED</span>
-        <span className="text-xs text-threat">
-          Live discovery unavailable (503). TrustGate fails closed: no candidate is routed.
-        </span>
-      </div>
+      <ErrorBanner
+        title="Live discovery unavailable"
+        message="Wellknown did not respond. TrustGate did not route the call."
+        onRetry={reload}
+        busy={loading}
+      />
     );
   } else if (error) {
-    results = <ErrorBanner title="Resolve failed" message={errorMessage(error)} />;
+    results = <ErrorBanner title="Resolve failed" message={errorMessage(error)} onRetry={reload} busy={loading} />;
   } else if (!data) {
     results = (
-      <div className="flex items-center gap-2 text-xs text-ink-400">
-        <Spinner /> resolving live candidates
+      <div role="status" className="flex items-center gap-2 text-xs text-ink-400">
+        <Spinner /> Resolving live candidates. Discovery can take several seconds.
       </div>
     );
   } else if (data.candidates.length === 0) {
-    results = <Empty>No live candidates survived the hard blocks (fail closed).</Empty>;
+    results = (
+      <Empty>No live server passed the hard blocks, so nothing is routed. Try a broader need or another preset.</Empty>
+    );
   } else {
     results = (
-      <div className={`flex flex-col gap-3 transition-opacity ${loading ? "opacity-60" : ""}`}>
+      <div className={`flex flex-col gap-3 transition-opacity ${loading ? "opacity-60" : ""}`} aria-busy={loading || undefined}>
         {data.cached_snapshot ? (
-          <div
-            role="status"
-            className="flex flex-wrap items-center gap-2 rounded-lg border border-pause/50 bg-pause/10 px-3 py-2 text-[12px] leading-5 text-ink-300"
-          >
-            <Badge tone="pause" mono>
-              Cached live snapshot
-            </Badge>
-            <span>
-              Wellknown timed out, so this is the last live result from this session. Hard blocks and routing still
-              ran on it.
-            </span>
-          </div>
+          <ErrorBanner title="Cached live snapshot" message="Wellknown timed out. TrustGate reapplied the safety checks to the last live result." onRetry={reload} busy={loading} />
         ) : null}
         <p className="text-[13px] text-ink-400">
-          {data.candidates.length} live servers for <span className="text-ink-100">{data.query}</span>, safest and
-          fastest first.
+          {data.candidates.length} live {data.candidates.length === 1 ? "server" : "servers"} for{" "}
+          <span className="text-ink-100">{data.query}</span>, safest and fastest first.
           {showDetails ? (
             <span className="ml-2 font-mono text-[11px]">
               limit {RESOLVE_LIMIT} · require_live · risk_budget {RISK_BUDGET}
@@ -230,9 +229,9 @@ export default function SmartRouter({ className, active }: { className?: string;
         </p>
         {data.candidates.some((c) => !c.blocked && c.trust_score < 0.4) ? (
           <p className="rounded-lg border border-ink-700/70 bg-ink-950/60 px-3 py-2 text-[12px] leading-5 text-ink-300">
-            Low trust is the real finding, not a bug: Wellknown has no 30-day reliability record or verified owner for
-            these servers (only 0.41% of indexed servers are claimed). TrustGate still routes to them only inside the
-            sandbox, behind the firewall, with a signed receipt for every call.
+            Low trust is the finding, not a bug. These servers have no 30-day reliability record or verified owner on
+            Wellknown (only 0.41% of indexed servers are claimed). TrustGate routes to them only inside the sandbox,
+            behind the firewall, with a signed receipt for every call.
           </p>
         ) : null}
         <ol className="flex flex-col gap-3">
@@ -265,16 +264,19 @@ export default function SmartRouter({ className, active }: { className?: string;
       }
       actions={
         <>
-          {loading ? <Spinner /> : null}
           <button
             type="button"
-            aria-pressed={showDetails}
+            aria-expanded={showDetails}
+            aria-controls="routing-evidence"
             onClick={() => setShowDetails((v) => !v)}
-            className={`tg-press rounded-md border px-3 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${
+            className={`tg-press inline-flex items-center gap-3 rounded-lg border px-3 py-2 text-[13px] font-semibold ${
               showDetails ? "border-signal/50 bg-signal/10 text-signal" : "border-ink-600 text-ink-300 hover:text-ink-100"
             }`}
           >
             Ablation &amp; Math Details
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden className={`transition-transform ${showDetails ? "rotate-180" : ""}`}>
+              <path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+            </svg>
           </button>
         </>
       }
@@ -295,7 +297,7 @@ export default function SmartRouter({ className, active }: { className?: string;
                 spellCheck={false}
                 className="min-w-0 flex-1 rounded-md border border-ink-600 bg-ink-950 px-3 py-1.5 font-mono text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal focus-visible:outline-2 focus-visible:outline-signal"
               />
-              <Button variant="primary" disabled={draft.trim() === ""} onClick={() => runQuery(draft)}>
+              <Button variant="primary" busy={loading && query.need === draft.trim()} disabled={!draft.trim()} onClick={() => runQuery(draft)}>
                 Resolve
               </Button>
             </div>
@@ -316,7 +318,7 @@ export default function SmartRouter({ className, active }: { className?: string;
           {results}
         </div>
 
-        <div className="border-t border-ink-700/70 pt-5 xl:col-span-5 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0">
+        <div id="routing-evidence" className="min-w-0 border-t border-ink-700/70 pt-5 xl:col-span-5 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0">
           <AblationChart showDetails={showDetails} active={active} />
         </div>
       </div>

@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "tailwindcss" source("./");
 
 /* Mission Control palette: slate ink base, three status signals, WCAG AA contrast on dark surfaces. */
 @theme {
@@ -9,26 +9,27 @@
   --color-ink-900: #0b111c;
   --color-ink-850: #0f1724;
   --color-ink-800: #141e2e;
-  --color-ink-700: #1e2a3d;
-  --color-ink-600: #2a3a52;
-  --color-ink-500: #475569;
-  --color-ink-400: #8596b0;
+  --color-ink-700: #24324a;
+  --color-ink-600: #374b67;
+  --color-ink-500: #748aa8;
+  --color-ink-400: #9aabc1;
   --color-ink-300: #a8b7cc;
   --color-ink-200: #cbd5e1;
   --color-ink-100: #e2eaf4;
 
-  --color-safe: #10b981;
+  --color-safe: #42dfa9;
   --color-safe-dim: #064e3b;
-  --color-pause: #f59e0b;
+  --color-pause: #ffc268;
   --color-pause-dim: #4a3206;
-  --color-threat: #ef4444;
+  --color-threat: #ff8399;
   --color-threat-dim: #4c1010;
-  --color-signal: #38bdf8;
+  --color-signal: #57caff;
 }
 
 :root {
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  color-scheme: dark;
+  scrollbar-gutter: stable;
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
@@ -49,6 +50,74 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+
+.tg-panel {
+  overflow-wrap: anywhere;
+  box-shadow: inset 0 1px rgb(255 255 255 / 0.035), 0 8px 28px rgb(0 0 0 / 0.15);
+}
+
+.tg-modes {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1fr;
+  background: var(--color-ink-900);
+}
+
+.tg-modes button {
+  padding-block: 0.625rem;
+  font-size: 0.875rem;
+}
+
+.tg-chain > li + li::before {
+  content: "";
+  position: absolute;
+  width: 1.6rem;
+  height: 0.85rem;
+  background: var(--color-signal);
+  clip-path: polygon(0 43%, 85% 43%, 65% 10%, 72% 0, 100% 50%, 72% 100%, 65% 90%, 85% 57%, 0 57%);
+  left: 50%;
+  top: -1.2rem;
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+
+@media (min-width: 48rem) {
+  .tg-modes {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .tg-chain > li + li::before {
+    top: 50%;
+    left: -1.2rem;
+    transform: translate(-50%, -50%);
+  }
+}
+
+#demo-mode-single > div:has(.tg-verdict-in) {
+  align-items: start;
+}
+
+:where(button:enabled, summary, select:enabled, input[type="checkbox"]:enabled, input[type="radio"]:enabled) {
+  cursor: pointer;
+}
+
+:where(button, a, summary, select, input, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-signal);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--color-ink-950);
+}
+
+:where(button:enabled, a, summary, select:enabled, input:enabled, textarea:enabled):hover {
+  filter: brightness(1.12);
+}
+
+:where(button:enabled, a, summary, select:enabled, input:enabled, textarea:enabled):active {
+  filter: brightness(0.92);
+}
+
+[role="tab"]:hover,
+summary:hover {
+  background-color: rgb(154 171 193 / 0.065);
+}
 
 .tg-scroll {
   scrollbar-width: thin;
@@ -137,59 +206,23 @@ body {
   }
 }
 
+/* A transformed panel would trap fixed-position receipt drawers inside the tab. */
 .tg-tab-panel {
-  opacity: 1;
-  transform: translateY(0);
-  transition:
-    opacity 180ms var(--ease-out),
-    transform 180ms var(--ease-out);
+  transition: opacity 140ms var(--ease-out);
   @starting-style {
     opacity: 0;
-    transform: translateY(4px);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tg-live-dot {
-    animation: none;
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 
   .tg-press:active:not(:disabled),
   .tg-hover-lift:hover:not(:disabled) {
     transform: none;
   }
-
-  .tg-verdict-in,
-  .tg-state-flip {
-    animation: tg-fade-only 180ms ease;
-  }
-
-  .tg-drawer-panel {
-    transition: opacity 180ms ease;
-    @starting-style {
-      transform: none;
-      opacity: 0;
-    }
-  }
-
-  .tg-popover {
-    transition: opacity 140ms ease;
-    @starting-style {
-      transform: none;
-      opacity: 0;
-    }
-  }
-
-  .tg-tab-panel {
-    transition: opacity 180ms ease;
-    @starting-style {
-      transform: none;
-      opacity: 0;
-    }
-  }
-}
-
-@keyframes tg-fade-only {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }

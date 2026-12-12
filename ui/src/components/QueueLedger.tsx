@@ -23,13 +23,27 @@ import {
   UnlockPrompt,
   toneClasses,
   usePoll,
+  type PollState,
   type Tone,
 } from "./ui";
+import { useAuth } from "../auth";
 import KillSwitchPanel from "./KillSwitchPanel";
 import LearnedPolicies from "./LearnedPolicies";
 
 type Filter = QueueStatus | "all";
 type DecisionAction = "approve" | "reject";
+
+/** Typed tool-name confirmation for one high-risk approval; only one case can hold it at a time. */
+interface PushbackState {
+  caseId: string;
+  typed: string;
+}
+
+interface ActionError {
+  caseId: string;
+  action: DecisionAction;
+  message: string;
+}
 
 const FILTERS: readonly Filter[] = ["pending", "approved", "rejected", "all"];
 const STATUS_TONE: Record<QueueStatus, Tone> = { pending: "pause", approved: "safe", rejected: "threat" };
@@ -40,18 +54,19 @@ const AUDIT_PREVIEW = 12;
 const RELATIVE_TICK_MS = 15000;
 const TOKEN_HINT = "Unlock Admin Auth in the header to decide.";
 const PUSHBACK_TOP_N = 3;
+const PAGE_SIZE = 6;
 
 interface QueueLedgerProps {
   token: string;
   ledgerTick: number;
   onLedgerChange: () => void;
   /** Shared pending count polled once by the app shell. */
-  pendingCount: number | null;
+  pending: PollState<{ cases: QueueCase[] }>;
   /** False while the Oversight tab is hidden: no panel in this tree polls. */
   active: boolean;
 }
 
-export default function QueueLedger({ token, ledgerTick, onLedgerChange, pendingCount, active }: QueueLedgerProps) {
+export default function QueueLedger({ token, ledgerTick, onLedgerChange, pending, active }: QueueLedgerProps) {
   return (
     <div className="flex flex-col gap-5">
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
@@ -59,13 +74,13 @@ export default function QueueLedger({ token, ledgerTick, onLedgerChange, pending
           <Panel
             id="review-queue"
             title="Four-Eyes Review Queue"
-            subtitle="Calls TrustGate was unsure about wait here. Approve lets one through; reject blocks it for every agent."
+            subtitle="Calls that TrustGate was unsure about are held here. Approve lets one through; reject blocks it for every agent."
           >
             <QueueSection
               token={token}
               ledgerTick={ledgerTick}
               onLedgerChange={onLedgerChange}
-              pendingCount={pendingCount}
+              pending={pending}
               active={active}
             />
           </Panel>
@@ -75,7 +90,8 @@ export default function QueueLedger({ token, ledgerTick, onLedgerChange, pending
           id="audit-ledger"
           title="Audit Ledger"
           subtitle="Every allow, block and human decision, chained by SHA-256 so any edit is detectable."
-          className="xl:col-span-5"
+          className="xl:sticky xl:top-4 xl:col-span-5 xl:max-h-[calc(100vh-2rem)]"
+          bodyClassName="tg-scroll xl:min-h-0 xl:overflow-y-auto"
         >
           <AuditSection ledgerTick={ledgerTick} active={active} />
         </Panel>
@@ -173,6 +189,10 @@ function topFindings(findings: readonly ThreatFinding[]): ThreatFinding[] {
     .slice(0, PUSHBACK_TOP_N);
 }
 
+function isHighRisk(risk: Severity): boolean {
+  return risk === "high" || risk === "critical";
+}
+
 interface OverridePanelProps {
   c: QueueCase;
   risk: Severity;
@@ -222,11 +242,16 @@ function OverridePanel({ c, risk, typed, busy, disabled, onTypedChange, onConfir
         <input
           type="text"
           value={typed}
+          autoFocus
+          disabled={busy}
           autoComplete="off"
           spellCheck={false}
           aria-label="Tool name confirmation"
           onChange={(e) => onTypedChange(e.target.value)}
-          className="rounded-md border border-ink-600 bg-ink-950 px-2.5 py-1.5 font-mono text-xs text-ink-100 focus:border-signal/60 focus:outline-none"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") onCancel();
+          }}
+          className="rounded-md border border-ink-600 bg-ink-950 px-3 py-2 font-mono text-sm text-ink-100 focus:border-signal"
         />
       </label>
       <div className="flex flex-wrap items-center gap-2">
@@ -247,30 +272,57 @@ function OverridePanel({ c, risk, typed, busy, disabled, onTypedChange, onConfir
   );
 }
 
-interface QueueSectionProps {
-  token: string;
-  ledgerTick: number;
-  onLedgerChange: () => void;
-  pendingCount: number | null;
-  active: boolean;
-}
-
-function QueueSection({ token, ledgerTick, onLedgerChange, pendingCount, active }: QueueSectionProps) {
+function QueueSection({ token, ledgerTick, onLedgerChange, pending, active }: QueueLedgerProps) {
+  const pendingCount = pending.error ? null : pending.data?.cases.length ?? null;
   const [filter, setFilter] = useState<Filter>("pending");
-  const queue = usePoll((s) => api.listQueue(filter, s), QUEUE_POLL_MS, [ledgerTick, filter], active);
+  const { requestUnlock } = useAuth();
+  const [page, setPage] = useState(0);
+  // The load carries its own filter, so rows from a previous tab are never shown under the current one.
+  const filtered = usePoll(
+    async (s) => ({ filter, cases: (await api.listQueue(filter, s)).cases }),
+    QUEUE_POLL_MS,
+    [ledgerTick, filter],
+    active && filter !== "pending",
+  );
+  const queue = filter === "pending" ? pending : filtered;
   const now = useNow(RELATIVE_TICK_MS);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [goldenToggles, setGoldenToggles] = useState<Record<string, boolean>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<{ caseId: string; message: string } | null>(null);
+  const [pushback, setPushback] = useState<PushbackState | null>(null);
+  const [actionError, setActionError] = useState<ActionError | null>(null);
   const [notice, setNotice] = useState<{ tone: Tone; text: string } | null>(null);
 
   const hasToken = token.trim().length > 0;
-  const cases = queue.data?.cases ?? [];
+  useEffect(() => setPushback(null), [active, token]);
+  const cases = filter === "pending" ? pending.data?.cases ?? null
+    : filtered.data?.filter === filter ? filtered.data.cases : null;
+  const pageCount = Math.max(1, Math.ceil((cases?.length ?? 0) / PAGE_SIZE));
+  const current = Math.min(page, pageCount - 1);
+  const pageCases = cases?.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE) ?? [];
+
+  // A high-risk approval needs the tool name typed back, and that confirmation covers only the case it was typed for.
+  const approvalCleared = (c: QueueCase): boolean =>
+    !isHighRisk(caseRisk(c.findings)) || (pushback?.caseId === c.case_id && pushback.typed === c.tool_name);
+
+  const changeFilter = (next: Filter) => {
+    setFilter(next);
+    setPage(0);
+    setPushback(null);
+  };
+  const goToPage = (next: number) => {
+    setPage(next);
+    setPushback(null);
+    document.getElementById("review-queue")?.scrollIntoView({ block: "start" });
+  };
+  const openPushback = (caseId: string) => setPushback({ caseId, typed: "" });
+  const typePushback = (caseId: string, typed: string) =>
+    setPushback((prev) => (prev?.caseId === caseId ? { caseId, typed } : prev));
+  const closePushback = () => setPushback(null);
 
   const decide = async (c: QueueCase, action: DecisionAction) => {
+    if (!hasToken || busyId !== null || queue.error || c.status !== "pending" || (action === "approve" && !approvalCleared(c))) return;
     setBusyId(c.case_id);
-    setActionError(null);
     setNotice(null);
     try {
       await api.decide(
@@ -282,6 +334,8 @@ function QueueSection({ token, ledgerTick, onLedgerChange, pendingCount, active 
         },
         token,
       );
+      setActionError(null);
+      setPushback((prev) => (prev?.caseId === c.case_id ? null : prev));
       setNotes((prev) => withoutKey(prev, c.case_id));
       setGoldenToggles((prev) => withoutKey(prev, c.case_id));
       setNotice(
@@ -297,18 +351,33 @@ function QueueSection({ token, ledgerTick, onLedgerChange, pendingCount, active 
       );
       onLedgerChange();
     } catch (err) {
-      setActionError({ caseId: c.case_id, message: errorMessage(err) });
+      setPushback(null);
+      setActionError({ caseId: c.case_id, action, message: errorMessage(err) });
     } finally {
       setBusyId(null);
       queue.reload();
     }
   };
 
+  // A retry never bypasses fresh confirmation, even if the prior submission timed out.
+  const retryFor = (c: QueueCase) => {
+    if (!actionError || actionError.caseId !== c.case_id) return;
+    if (!hasToken) return requestUnlock;
+    if (queue.error) return queue.reload;
+    if (actionError.action === "approve" && isHighRisk(caseRisk(c.findings))) {
+      return () => {
+        setActionError(null);
+        openPushback(c.case_id);
+      };
+    }
+    return () => void decide(c, actionError.action);
+  };
+
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[13px] text-ink-300">
-          {pendingCount === null ? "Loading" : pendingCount === 0 ? "Nothing waiting" : `${pendingCount} waiting for review`}
+          {pendingCount === null ? "Count unavailable" : pendingCount === 0 ? "Nothing waiting" : `${pendingCount} waiting for review`}
         </span>
         <UnlockPrompt action="approve or reject" />
         <div role="group" aria-label="Queue filter" className="ml-auto flex flex-wrap gap-1 rounded-lg bg-ink-950/60 p-0.5">
@@ -317,7 +386,7 @@ function QueueSection({ token, ledgerTick, onLedgerChange, pendingCount, active 
               key={f}
               type="button"
               aria-pressed={filter === f}
-              onClick={() => setFilter(f)}
+              onClick={() => changeFilter(f)}
               className={`tg-press rounded-md px-2.5 py-1 text-xs capitalize focus-visible:outline-2 focus-visible:outline-signal ${
                 filter === f ? "bg-ink-700 text-ink-100" : "text-ink-400 hover:text-ink-100"
               }`}
@@ -334,36 +403,77 @@ function QueueSection({ token, ledgerTick, onLedgerChange, pendingCount, active 
         </div>
       ) : null}
 
-      {queue.error ? <ErrorBanner message={errorMessage(queue.error)} title="queue unavailable" /> : null}
-      {queue.data === null && queue.error === null ? (
+      {filter !== "pending" && queue.error ? (
+        <ErrorBanner
+          message={errorMessage(queue.error)}
+          title="queue unavailable"
+          onRetry={queue.reload}
+          busy={queue.loading}
+        />
+      ) : null}
+      {cases === null && queue.error === null ? (
         <div className="flex items-center gap-2 text-xs text-ink-400">
           <Spinner /> loading queue
         </div>
       ) : null}
 
-      {queue.data ? (
-        cases.length === 0 ? (
-          <Empty>{filter === "pending" ? "Queue clear. Nothing awaits human review." : `No ${filter} cases.`}</Empty>
-        ) : (
+      {cases !== null && cases.length === 0 ? (
+        <Empty>
+          {filter === "pending"
+            ? "Queue clear. Nothing awaits human review."
+            : filter === "all"
+              ? "No cases yet. Held calls appear here."
+              : `No ${filter} cases yet.`}
+        </Empty>
+      ) : null}
+
+      {cases !== null && cases.length > 0 ? (
+        <>
           <ul className="flex flex-col gap-3">
-            {cases.map((c) => (
+            {pageCases.map((c) => (
               <CaseCard
                 key={c.case_id}
                 c={c}
                 now={now}
                 hasToken={hasToken}
                 busy={busyId === c.case_id}
-                locked={busyId !== null}
+                locked={busyId !== null || queue.error !== null}
                 note={notes[c.case_id] ?? ""}
                 appendGolden={goldenToggles[c.case_id] ?? false}
-                error={actionError?.caseId === c.case_id ? actionError.message : null}
+                pushbackTyped={pushback?.caseId === c.case_id ? pushback.typed : null}
+                error={actionError?.caseId === c.case_id ? `${actionError.action === "approve" ? "Approval" : "Rejection"} not confirmed. ${actionError.message}` : null}
+                onRetry={retryFor(c)}
                 onNoteChange={(v) => setNotes((prev) => ({ ...prev, [c.case_id]: v }))}
                 onGoldenChange={(v) => setGoldenToggles((prev) => ({ ...prev, [c.case_id]: v }))}
+                onPushbackOpen={() => openPushback(c.case_id)}
+                onPushbackTyped={(v) => typePushback(c.case_id, v)}
+                onPushbackCancel={closePushback}
                 onDecide={(action) => void decide(c, action)}
               />
             ))}
           </ul>
-        )
+          {cases.length > PAGE_SIZE ? (
+            <nav
+              aria-label="Queue pages"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-ink-700/60 pt-3"
+            >
+              <span className="text-[11px] tabular-nums text-ink-400">
+                Showing {current * PAGE_SIZE + 1} to {current * PAGE_SIZE + pageCases.length} of {cases.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="ghost" disabled={current === 0} onClick={() => goToPage(current - 1)}>
+                  Previous
+                </Button>
+                <span className="w-14 text-center font-mono text-[11px] tabular-nums text-ink-300">
+                  {current + 1} / {pageCount}
+                </span>
+                <Button variant="ghost" disabled={current >= pageCount - 1} onClick={() => goToPage(current + 1)}>
+                  Next
+                </Button>
+              </div>
+            </nav>
+          ) : null}
+        </>
       ) : null}
     </div>
   );
@@ -377,9 +487,16 @@ interface CaseCardProps {
   locked: boolean;
   note: string;
   appendGolden: boolean;
+  /** Typed tool-name confirmation while the high-risk approval is open; null when closed. */
+  pushbackTyped: string | null;
   error: string | null;
+  /** Set only when repeating the failed decision is allowed. */
+  onRetry: (() => void) | undefined;
   onNoteChange: (value: string) => void;
   onGoldenChange: (value: boolean) => void;
+  onPushbackOpen: () => void;
+  onPushbackTyped: (value: string) => void;
+  onPushbackCancel: () => void;
   onDecide: (action: DecisionAction) => void;
 }
 
@@ -391,25 +508,24 @@ function CaseCard({
   locked,
   note,
   appendGolden,
+  pushbackTyped,
   error,
+  onRetry,
   onNoteChange,
   onGoldenChange,
+  onPushbackOpen,
+  onPushbackTyped,
+  onPushbackCancel,
   onDecide,
 }: CaseCardProps) {
-  const [pushbackOpen, setPushbackOpen] = useState(false);
-  const [typedName, setTypedName] = useState("");
   const pending = c.status === "pending";
   const risk = caseRisk(c.findings);
-  const highRisk = risk === "high" || risk === "critical";
+  const highRisk = isHighRisk(risk);
   const decideDisabled = !hasToken || locked;
   const decideTitle = hasToken ? undefined : TOKEN_HINT;
   const approve = () => {
-    if (highRisk) setPushbackOpen(true);
+    if (highRisk) onPushbackOpen();
     else onDecide("approve");
-  };
-  const cancelOverride = () => {
-    setPushbackOpen(false);
-    setTypedName("");
   };
 
   return (
@@ -479,22 +595,22 @@ function CaseCard({
               Append to Golden Set
             </label>
           </div>
-          {pushbackOpen ? (
+          {pushbackTyped !== null ? (
             <OverridePanel
               c={c}
               risk={risk}
-              typed={typedName}
+              typed={pushbackTyped}
               busy={busy}
               disabled={decideDisabled}
-              onTypedChange={setTypedName}
+              onTypedChange={onPushbackTyped}
               onConfirm={() => onDecide("approve")}
-              onCancel={cancelOverride}
+              onCancel={onPushbackCancel}
             />
           ) : null}
           <div className="flex flex-wrap items-center gap-2">
-            {pushbackOpen ? null : (
-              <Button variant="safe" busy={busy} disabled={decideDisabled} title={decideTitle} onClick={approve}>
-                Approve
+            {pushbackTyped !== null ? null : (
+              <Button variant={highRisk ? "pause" : "safe"} busy={busy} disabled={decideDisabled} title={decideTitle} onClick={approve}>
+                {highRisk ? "Approve override" : "Approve"}
               </Button>
             )}
             <Button
@@ -510,7 +626,9 @@ function CaseCard({
               {note.length}/{NOTE_MAX}
             </span>
           </div>
-          {error ? <ErrorBanner message={error} title="decision rejected" /> : null}
+          {error ? (
+            <ErrorBanner message={error} onRetry={onRetry} busy={busy} />
+          ) : null}
         </div>
       ) : null}
     </li>
@@ -555,7 +673,7 @@ function AuditSection({ ledgerTick, active }: { ledgerTick: number; active: bool
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[13px] text-ink-300">
-          {audit.data ? `${entries.length} most recent entries` : "Loading"}
+          {audit.data ? `${entries.length} most recent entries` : audit.error ? "No data" : "Loading"}
         </span>
         <Button
           variant="secondary"
@@ -568,8 +686,22 @@ function AuditSection({ ledgerTick, active }: { ledgerTick: number; active: bool
       </div>
 
       {verifyResult ? <VerifyResult result={verifyResult} /> : null}
-      {verifyError ? <ErrorBanner message={verifyError} title="verification failed" /> : null}
-      {audit.error ? <ErrorBanner message={errorMessage(audit.error)} title="ledger unavailable" /> : null}
+      {verifyError ? (
+        <ErrorBanner
+          message={verifyError}
+          title="verification failed"
+          onRetry={() => void verify()}
+          busy={verifying}
+        />
+      ) : null}
+      {audit.error ? (
+        <ErrorBanner
+          message={errorMessage(audit.error)}
+          title="ledger unavailable"
+          onRetry={audit.reload}
+          busy={audit.loading}
+        />
+      ) : null}
       {audit.data === null && audit.error === null ? (
         <div className="flex items-center gap-2 text-xs text-ink-400">
           <Spinner /> loading ledger

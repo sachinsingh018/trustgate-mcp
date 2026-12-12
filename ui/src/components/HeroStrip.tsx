@@ -1,12 +1,13 @@
 // Single-row header: brand and plain-English promise on the left; API health, AI-built log and Admin Auth on the right.
 import { useCallback, useId, useState, type FormEvent, type ReactNode } from "react";
-import { api, ApiError, errorMessage } from "../api";
+import { api, ApiError, errorMessage, type HealthResponse } from "../api";
+import { sandboxLabel } from "./DemoRun";
 import { devAdminToken, isLocalhost, useAuth } from "../auth";
-import { Button, LockIcon, Popover, Spinner, StatusDot, pct, usePoll } from "./ui";
-import type { Tone } from "./ui";
+import { Button, ErrorBanner, LockIcon, Popover, Spinner, StatusDot, pct, usePoll } from "./ui";
+import type { PollState, Tone } from "./ui";
 import DirectionLogDrawer from "./DirectionLogDrawer";
 
-const HEALTH_POLL_MS = 25000;
+type HealthProps = { health: PollState<HealthResponse> };
 const PILL =
   "tg-press inline-flex min-h-9 items-center gap-2 rounded-full border px-3.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal";
 
@@ -65,13 +66,12 @@ function StatRow({ label, value, hint, tone }: { label: string; value: ReactNode
   );
 }
 
-function HealthPopover() {
+function HealthPopover({ health }: HealthProps) {
   const [open, setOpen] = useState(false);
-  const health = usePoll(api.health, HEALTH_POLL_MS);
   // Eval stats only load while the popover is open, so they never add background traffic.
-  const golden = usePoll((s) => (open ? loadGolden(s) : Promise.resolve(null)), null, [open]);
-  const h = health.data;
-  const g = golden.data;
+  const golden = usePoll(loadGolden, null, [], open);
+  const h = health.error ? null : health.data;
+  const g = golden.error ? null : golden.data;
 
   const offline = health.error !== null;
   const healthOk = h !== null && (h.status === "ok" || h.status === "healthy");
@@ -81,7 +81,7 @@ function HealthPopover() {
     ? "border-threat/40 bg-threat/10 text-threat"
     : "border-ink-600 bg-ink-850 text-ink-100 hover:border-ink-400";
 
-  const kev = h?.kev_count != null ? h.kev_count.toLocaleString("en-US") : h?.kev_loaded === false ? "not loaded" : "1,826";
+  const kev = h?.kev_count?.toLocaleString("en-US") ?? (h?.kev_loaded ? "Loaded" : "Unavailable");
   const evalPending = open && golden.loading && g === null;
 
   return (
@@ -97,29 +97,30 @@ function HealthPopover() {
         </>
       }
       panelLabel="System health and stats"
-      widthClass="w-80"
+      widthClass="w-96"
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-ink-100">System Health &amp; Stats</h2>
         {h ? (
           <span className="font-mono text-[11px] text-ink-400">
-            {h.sandbox_backend} sandbox · v{h.version}
+            {sandboxLabel(h.sandbox_backend)} · v{h.version}
           </span>
         ) : null}
       </div>
-      {offline ? <p className="mt-2 text-xs text-threat">{errorMessage(health.error)}</p> : null}
+      {offline && <ErrorBanner message={errorMessage(health.error)} onRetry={health.reload} busy={health.loading} />}
+      {golden.error ? <ErrorBanner message={errorMessage(golden.error)} onRetry={golden.reload} busy={golden.loading} /> : null}
       <div className="mt-2 divide-y divide-ink-700/70">
         <StatRow label="CISA KEV CVEs" value={kev} hint="Actively exploited CVEs auto-blocked" />
         <StatRow
           label="Golden test cases"
-          value={evalPending ? <Spinner /> : g ? g.totalCases.toLocaleString("en-US") : "120"}
+          value={evalPending ? <Spinner /> : g ? g.totalCases.toLocaleString("en-US") : "No data"}
           hint="Benign and adversarial replay suite"
         />
         <StatRow
           label="False clearance"
-          value={evalPending ? <Spinner /> : g ? pct(g.falseClearanceRate, 1) : "0.0%"}
+          value={evalPending ? <Spinner /> : g ? pct(g.falseClearanceRate, 1) : "No data"}
           hint="Attacks wrongly allowed through"
-          tone={!g || g.falseClearanceRate === 0 ? "safe" : undefined}
+          tone={g?.falseClearanceRate === 0 ? "safe" : undefined}
         />
         <StatRow label="Automated tests" value="956+" hint="pytest suite, Dec 11 snapshot" />
         <StatRow label="Wellknown verified owners" value="0.41%" hint="500 of 120,770 MCP records" />
@@ -138,7 +139,8 @@ function AuthPopover() {
 
   const onOpenChange = useCallback(
     (next: boolean) => {
-      if (next) setDraft("");
+      setDraft("");
+      setVisible(false);
       setAuthOpen(next);
     },
     [setAuthOpen],
@@ -148,8 +150,7 @@ function AuthPopover() {
     const trimmed = value.trim();
     if (trimmed === "") return;
     setToken(trimmed);
-    setDraft("");
-    setAuthOpen(false);
+    onOpenChange(false);
   };
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -178,7 +179,7 @@ function AuthPopover() {
     >
       <h2 className="text-sm font-semibold text-ink-100">Admin Auth</h2>
       <p className="mt-1 text-xs leading-5 text-ink-400">
-        Needed only for admin actions: switching scenarios, human review decisions, eval runs and the kill switch.
+        Required for review decisions, evaluation runs and the kill switch. Demos need no token.
         Kept in this browser tab only.
       </p>
 
@@ -250,7 +251,7 @@ function AuthPopover() {
   );
 }
 
-export default function HeroStrip() {
+export default function HeroStrip({ health }: HealthProps) {
   const [logOpen, setLogOpen] = useState(false);
   const closeLog = useCallback(() => setLogOpen(false), []);
 
@@ -260,14 +261,14 @@ export default function HeroStrip() {
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <ShieldMark />
           <div className="min-w-0">
-            <h1 className="text-lg font-semibold leading-6 tracking-tight text-ink-100">TrustGate MCP</h1>
+            <h1 className="text-xl font-bold leading-6 tracking-tight text-ink-100">TrustGate MCP</h1>
             <p className="truncate text-[13px] leading-5 text-ink-400">
-              Zero-trust firewall for AI agent tools: stops rug pulls, leaks, and shady MCP servers.
+              A firewall for AI tools. Block attacks, hold uncertain calls for review and sign every verdict.
             </p>
           </div>
         </div>
-        <nav aria-label="System controls" className="flex shrink-0 flex-wrap items-center gap-2">
-          <HealthPopover />
+        <nav aria-label="System controls" className="relative flex shrink-0 flex-wrap items-center gap-2 md:flex-nowrap">
+          <HealthPopover health={health} />
           <button
             type="button"
             onClick={() => setLogOpen(true)}

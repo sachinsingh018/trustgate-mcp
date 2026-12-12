@@ -9,7 +9,7 @@ import {
 } from "../lib/receiptCrypto";
 import LatencyWaterfall from "./LatencyWaterfall";
 import VaultTracePanel from "./VaultTracePanel";
-import { Button, ErrorBanner, Spinner, toneClasses, type Tone } from "./ui";
+import { Button, ErrorBanner, Spinner, toneClasses, useDrawer, type Tone } from "./ui";
 
 type ReceiptState =
   | { status: "loading" }
@@ -23,14 +23,18 @@ interface ReceiptDrawerProps {
   execution?: ExecuteResponse;
 }
 
+const COPY_FEEDBACK_MS = 2000;
+
 /** Modal drawer that fetches a signed receipt, asks the server to verify it, and re-verifies it in the browser. Render outside Panel (backdrop-blur traps fixed children). */
 export default function ReceiptDrawer({ receiptId, onClose, execution }: ReceiptDrawerProps) {
   const [state, setState] = useState<ReceiptState>({ status: "loading" });
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const { dialogRef, closeRef } = useDrawer(onClose);
 
+  // Re-runs on receipt change and on retry; the cancelled flag drops responses for a receipt no longer shown.
   useEffect(() => {
     let cancelled = false;
+    setState((prev) => (prev.status === "loading" ? prev : { status: "loading" }));
     Promise.all([api.getReceipt(receiptId), api.verifyReceipt(receiptId)])
       .then(([receipt, verification]) => {
         if (!cancelled) setState({ status: "ready", receipt, verification });
@@ -41,41 +45,7 @@ export default function ReceiptDrawer({ receiptId, onClose, execution }: Receipt
     return () => {
       cancelled = true;
     };
-  }, [receiptId]);
-
-  useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus();
-    return () => {
-      previous?.focus();
-    };
-  }, []);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-        return;
-      }
-      if (event.key === "Tab" && dialogRef.current) {
-        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [receiptId, attempt]);
 
   return (
     <div
@@ -94,7 +64,7 @@ export default function ReceiptDrawer({ receiptId, onClose, execution }: Receipt
         <header className="flex items-center gap-3 border-b border-ink-700 px-5 py-4">
           <div className="min-w-0">
             <div className="text-[10px] uppercase tracking-[0.2em] text-ink-400">Signed verdict receipt</div>
-            <h3 id="receipt-drawer-title" className="text-sm font-semibold uppercase tracking-[0.14em] text-ink-100">
+            <h3 id="receipt-drawer-title" className="truncate text-sm font-semibold uppercase tracking-[0.14em] text-ink-100">
               Ed25519 Receipt
             </h3>
           </div>
@@ -102,29 +72,41 @@ export default function ReceiptDrawer({ receiptId, onClose, execution }: Receipt
             ref={closeRef}
             type="button"
             onClick={onClose}
-            className="tg-press ml-auto rounded-md border border-ink-600 px-2.5 py-1 font-mono text-[11px] text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+            className="tg-press ml-auto shrink-0 rounded-md border border-ink-600 px-2.5 py-1 font-mono text-[11px] text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
           >
             Close (Esc)
           </button>
         </header>
         <div className="flex-1 space-y-5 p-5">
-          <ReceiptBody state={state} execution={execution} />
+          <ReceiptBody
+            state={state}
+            execution={execution}
+            onRetry={() => setAttempt((n) => n + 1)}
+          />
         </div>
       </div>
     </div>
   );
 }
 
-function ReceiptBody({ state, execution }: { state: ReceiptState; execution?: ExecuteResponse }) {
+function ReceiptBody({
+  state,
+  execution,
+  onRetry,
+}: {
+  state: ReceiptState;
+  execution?: ExecuteResponse;
+  onRetry: () => void;
+}) {
   if (state.status === "loading") {
     return (
-      <div className="flex items-center gap-3 text-xs text-ink-400">
+      <div role="status" className="flex items-center gap-3 text-xs text-ink-400">
         <Spinner /> Fetching receipt and verifying signature
       </div>
     );
   }
   if (state.status === "error") {
-    return <ErrorBanner title="Receipt unavailable" message={state.message} />;
+    return <ErrorBanner title="Receipt unavailable" message={state.message} onRetry={onRetry} />;
   }
   const { receipt, verification } = state;
   return (
@@ -175,24 +157,24 @@ function ReceiptBody({ state, execution }: { state: ReceiptState; execution?: Ex
 /** Browser-side Ed25519 check over the canonical v1 bytes, with a one-digit tamper simulation. */
 function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
   const [tamper, setTamper] = useState(false);
-  const [run, setRun] = useState<{ tamper: boolean; result: BrowserVerifyResult } | null>(null);
+  const [run, setRun] = useState<{ receipt: ReceiptRecord; tamper: boolean; result: BrowserVerifyResult } | null>(null);
   const original = useMemo(() => canonicalReceiptV1(receipt), [receipt]);
   const site = tamper ? tamperCanonicalJson(original) : null;
 
   useEffect(() => {
     let cancelled = false;
     void verifyReceiptInBrowser(receipt, { tamper }).then((result) => {
-      if (!cancelled) setRun({ tamper, result });
+      if (!cancelled) setRun({ receipt, tamper, result });
     });
     return () => {
       cancelled = true;
     };
   }, [receipt, tamper]);
 
-  // Only show a result computed for the current toggle position; a stale one would lie.
-  const result = run !== null && run.tamper === tamper ? run.result : null;
+  // Only show a result computed for this receipt and the current toggle position; a stale one would lie.
+  const result = run !== null && run.receipt === receipt && run.tamper === tamper ? run.result : null;
   const tone: Tone = result === null ? "muted" : result.valid ? "safe" : "threat";
-  const headline = result === null ? "CHECKING" : result.valid ? "VERIFIED" : "TAMPER DETECTED";
+  const headline = result === null ? "CHECKING" : result.valid ? "VERIFIED" : site ? "TAMPER DETECTED" : "NOT VERIFIED";
   const engine = result === null ? "pending" : result.engine === "webcrypto" ? "WebCrypto" : "noble fallback";
 
   return (
@@ -223,7 +205,9 @@ function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
             <span className="text-threat">{site.to}</span>
           </div>
         ) : (
-          <div className="mt-1 text-[11px] text-ink-300">Canonical v1 bytes match Ed25519 signature</div>
+          <div className="mt-1 text-[11px] text-ink-300">
+            {result === null ? "Checking the canonical bytes." : result.valid ? "Canonical v1 bytes match the Ed25519 signature." : "The signature could not be verified. Do not trust this receipt."}
+          </div>
         )}
       </div>
       <div>
@@ -255,20 +239,41 @@ function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
 /** One-line Python command that verifies the receipt offline with the embedded public key. */
 function PythonVerify({ receipt }: { receipt: ReceiptRecord }) {
   const command = useMemo(() => pythonVerifyCommand(receipt), [receipt]);
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    void navigator.clipboard?.writeText(command).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1200);
-    });
+  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
+  const copyTimer = useRef<number | undefined>(undefined);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
+  const copyCommand = async () => {
+    let ok = true;
+    try {
+      await navigator.clipboard.writeText(command);
+    } catch {
+      ok = false;
+    }
+    window.clearTimeout(copyTimer.current);
+    setCopy(ok ? "copied" : "failed");
+    if (ok) copyTimer.current = window.setTimeout(() => setCopy("idle"), COPY_FEEDBACK_MS);
   };
 
   return (
     <section aria-label="Offline Python verification" className="space-y-2">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Verify offline in Python</span>
-        <Button variant="ghost" className="ml-auto" onClick={copy} title="Copy the one-line verify command">
-          {copied ? "Copied" : "Copy command"}
+        <span
+          role="status"
+          aria-live="polite"
+          className={`min-h-4 text-[11px] ${copy === "failed" ? "text-pause" : "text-safe"}`}
+        >
+          {copy === "copied" ? "Copied to clipboard" : copy === "failed" ? "Clipboard unavailable. Select the command below to copy." : ""}
+        </span>
+        <Button variant="ghost" className="ml-auto" onClick={() => void copyCommand()} title="Copy the one-line verify command">
+          Copy command
         </Button>
       </div>
       <pre className="tg-scroll overflow-x-auto whitespace-pre rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-300">

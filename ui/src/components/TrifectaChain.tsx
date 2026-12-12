@@ -1,165 +1,75 @@
-// Lethal Trifecta demo: a three-step agent session where taint accumulates across calls.
-import { Fragment, useState } from "react";
-import { api, type Decision, type KillChainNode, type TaintDemoResponse } from "../api";
-import {
-  Badge,
-  Button,
-  DECISION_LABEL,
-  DECISION_TONE,
-  ErrorBanner,
-  formatMs,
-  Hash,
-  Panel,
-  Spinner,
-  runErrorMessage,
-  toneClasses,
-  type Tone,
-} from "./ui";
+import { api, type TaintDemoResponse, type TaintLabel } from "../api";
+import { interruption, useDemoRun } from "./DemoRun";
+import { Badge, Button, DECISION_LABEL, DECISION_TONE, ErrorBanner, formatMs, Hash, Panel } from "./ui";
 
-const NODE_SURFACE: Record<Decision, string> = {
-  allow: "border-safe/50 bg-safe/[0.06]",
-  block: "border-threat/50 bg-threat/[0.06]",
-  pause_for_review: "border-pause/50 bg-pause/[0.06]",
+const STEPS: readonly TaintLabel[] = ["PRIVATE_SECRET", "UNTRUSTED_INPUT", "OUTBOUND_SINK"];
+const COPY: Record<TaintLabel, { title: string; description: string }> = {
+  PRIVATE_SECRET: { title: "Read private data", description: "The agent gains access to sensitive information." },
+  UNTRUSTED_INPUT: { title: "Read external content", description: "Untrusted instructions enter the same session." },
+  OUTBOUND_SINK: { title: "Send data out", description: "An outbound call could carry private data to a third party." },
 };
 
-const NODE_LABEL: Record<Decision, string> = {
-  allow: "ALLOW",
-  block: "BLOCKED",
-  pause_for_review: "PAUSED",
-};
-
-const SIGNATURE: Record<"valid" | "invalid", { label: string; tone: Tone }> = {
-  valid: { label: "Signature valid", tone: "safe" },
-  invalid: { label: "Signature invalid", tone: "threat" },
-};
-
-export default function TrifectaChain() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<TaintDemoResponse | null>(null);
-
-  const run = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      setResult(await api.runTaintDemo());
-    } catch (err) {
-      setError(runErrorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
+export default function TrifectaChain({ onLedgerChange }: { onLedgerChange: () => void }) {
+  const { run, busy, result, feedback } = useDemoRun<TaintDemoResponse>(onLedgerChange);
+  const issue = result && interruption(result.kill_chain.flatMap((node) => node.rule_ids ?? []));
   return (
     <Panel
       id="trifecta-chain"
       title="Lethal Trifecta Chain"
-      subtitle="Three calls in one agent session. Each one adds taint, and TrustGate stops the step that would complete the attack."
-      actions={
-        <Button variant="primary" busy={busy} onClick={() => void run()}>
-          {busy ? "Running..." : "Run chain"}
-        </Button>
-      }
+      subtitle="Three calls share one session. TrustGate tracks how their combined risk changes at each step."
+      actions={<Button variant="primary" busy={busy} onClick={() => run(api.runTaintDemo)}>Run Trifecta</Button>}
     >
       <div className="flex flex-col gap-5">
-        {error ? <ErrorBanner title="chain failed" message={error} /> : null}
-        {busy ? (
-          <div role="status" className="flex items-center gap-2 text-xs text-ink-400">
-            <Spinner /> running the three-step chain
+        {feedback}
+        {issue && <ErrorBanner message={`${issue} Retry to start a fresh session.`} onRetry={() => run(api.runTaintDemo)} />}
+        <ol aria-label="Kill chain" aria-live="polite" className="tg-chain grid gap-9 md:grid-cols-3">
+          {STEPS.map((step, i) => {
+            const node = result?.kill_chain[i];
+            const label = node?.taint_label ?? step;
+            const tone = node ? DECISION_TONE[node.decision] : "muted";
+            const surface = node?.decision === "block" ? "border-threat/50 bg-threat/[.06]"
+              : node?.decision === "allow" ? "border-safe/50 bg-safe/[.06]"
+              : node ? "border-pause/50 bg-pause/[.06]" : "border-ink-600 bg-ink-850";
+            return (
+              <li key={step} className={`relative flex min-w-0 flex-col gap-3 rounded-xl border p-5 ${surface}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-semibold tracking-widest text-signal">STEP 0{i + 1}</span>
+                  {node ? <Badge tone={tone}>{DECISION_LABEL[node.decision]}</Badge> : result && <Badge>Not reported</Badge>}
+                </div>
+                <h3 className="text-xl font-semibold tracking-tight">{COPY[label].title}</h3>
+                <p className="text-[13px] leading-5 text-ink-300">{COPY[label].description}</p>
+                <div className="mt-auto flex flex-wrap items-center gap-1.5">
+                  <Badge tone="signal" mono>{label}</Badge>
+                  {node?.rule_ids?.map((rule) => <Badge key={rule} tone="threat" mono>{rule}</Badge>)}
+                </div>
+                {node && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink-600/60 pt-3 font-mono text-xs text-ink-300">
+                    <span>{node.server_id} / {node.tool_name}</span><span>{formatMs(node.elapsed_ms)}</span>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+        {result && (
+          <div className="tg-verdict-in space-y-3 border-t border-ink-700 pt-4" role="status">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-ink-300">
+              <span className="font-semibold">Final decision</span>
+              <Badge tone={DECISION_TONE[result.final_decision]}>{DECISION_LABEL[result.final_decision]}</Badge>
+              {result.blocked_rule && <Badge tone="threat" mono>{result.blocked_rule}</Badge>}
+              {result.receipt_id && <>Receipt <Hash value={result.receipt_id} /></>}
+              {result.receipt_signature_valid != null && (
+                <Badge tone={result.receipt_signature_valid ? "safe" : "threat"}>
+                  {result.receipt_signature_valid ? "Signature valid" : "Signature invalid"}
+                </Badge>
+              )}
+              <span className="ml-auto">Session <Hash value={result.session_id} /></span>
+              <span className="font-mono">{formatMs(result.elapsed_ms)}</span>
+            </div>
+            <p className="text-sm leading-6 text-ink-200">{result.summary}</p>
           </div>
-        ) : null}
-        {result && !busy ? <ChainResult response={result} /> : null}
+        )}
       </div>
     </Panel>
-  );
-}
-
-function ChainResult({ response }: { response: TaintDemoResponse }) {
-  const signature =
-    response.receipt_signature_valid === undefined
-      ? null
-      : response.receipt_signature_valid
-        ? SIGNATURE.valid
-        : SIGNATURE.invalid;
-  return (
-    <div className="flex flex-col gap-5">
-      <ol aria-label="Kill chain" className="flex flex-col gap-3 md:flex-row md:items-stretch">
-        {response.kill_chain.map((node, index) => (
-          <Fragment key={node.step}>
-            {index > 0 ? (
-              <li aria-hidden="true" className="flex items-center justify-center text-lg text-ink-500 rotate-90 md:rotate-0">
-                →
-              </li>
-            ) : null}
-            <ChainNode node={node} />
-          </Fragment>
-        ))}
-      </ol>
-
-      <p className="text-[13px] leading-6 text-ink-200">{response.summary}</p>
-
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-3 border-t border-ink-700/70 pt-4 text-xs text-ink-300">
-        <span className="flex items-center gap-2">
-          Final decision
-          <Badge tone={DECISION_TONE[response.final_decision]}>{DECISION_LABEL[response.final_decision]}</Badge>
-        </span>
-        {response.blocked_rule ? (
-          <span className="flex items-center gap-2">
-            Stopped by
-            <Badge tone="threat" mono>
-              [{response.blocked_rule}]
-            </Badge>
-          </span>
-        ) : null}
-        {response.receipt_id ? (
-          <span className="flex items-center gap-2">
-            Receipt
-            <Hash value={response.receipt_id} head={14} tail={6} />
-          </span>
-        ) : null}
-        {signature ? <Badge tone={signature.tone}>{signature.label}</Badge> : null}
-        <span className="flex items-center gap-2">
-          Session
-          <Hash value={response.session_id} />
-        </span>
-        <span className="font-mono tabular-nums text-ink-400">{formatMs(response.elapsed_ms)}</span>
-      </div>
-    </div>
-  );
-}
-
-function ChainNode({ node }: { node: KillChainNode }) {
-  return (
-    <li
-      aria-label={`Step ${node.step}: ${NODE_LABEL[node.decision]}`}
-      className={`flex min-w-0 flex-1 flex-col gap-3 rounded-2xl border p-4 ${NODE_SURFACE[node.decision]}`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-300">Step {node.step}</span>
-        <span
-          className={`rounded border px-2 py-0.5 text-[11px] font-bold uppercase tracking-[0.14em] ${toneClasses(DECISION_TONE[node.decision])}`}
-        >
-          {NODE_LABEL[node.decision]}
-        </span>
-      </div>
-
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="break-all font-mono text-sm font-semibold text-ink-100">{node.tool_name}</span>
-        <span className="break-all font-mono text-[11px] text-ink-400">{node.server_id}</span>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Badge tone="signal" mono>
-          [{node.taint_label}]
-        </Badge>
-        {(node.rule_ids ?? []).map((rule) => (
-          <Badge key={rule} tone="threat" mono>
-            [{rule}]
-          </Badge>
-        ))}
-      </div>
-
-      <span className="mt-auto font-mono text-[11px] tabular-nums text-ink-400">{formatMs(node.elapsed_ms)}</span>
-    </li>
   );
 }

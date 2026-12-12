@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type KeyboardEvent } from "react";
-import { api } from "./api";
+import { api, errorMessage } from "./api";
 import { AuthProvider, useAuth } from "./auth";
 import HeroStrip from "./components/HeroStrip";
 import AttackPlayground from "./components/AttackPlayground";
@@ -10,7 +10,7 @@ import RedBlueChart from "./components/RedBlueChart";
 import McpScanPanel from "./components/McpScanPanel";
 import RaceCard from "./components/RaceCard";
 import TrifectaChain from "./components/TrifectaChain";
-import { SegmentedControl, useDebouncedCallback, usePoll, type SegmentOption } from "./components/ui";
+import { ErrorBanner, SegmentedControl, useDebouncedCallback, usePoll, type SegmentOption } from "./components/ui";
 
 export type WorkspaceTab = "demo" | "scan" | "oversight" | "research";
 type DemoMode = "single" | "race" | "trifecta";
@@ -25,7 +25,7 @@ const TABS: readonly TabDef[] = [
   {
     id: "demo",
     label: "Live Demo",
-    helper: "Send a tool call through TrustGate and watch it allow, block, or pause a malicious MCP server.",
+    helper: "Test a tool call, compare it with raw MCP, or trace an attack across three calls.",
   },
   {
     id: "scan",
@@ -40,7 +40,7 @@ const TABS: readonly TabDef[] = [
   {
     id: "research",
     label: "Research & Proof",
-    helper: "How TrustGate ranks safe servers, and the red-team evals proving zero attacks slip through.",
+    helper: "Compare routing policies and inspect the attacks that passed or failed each evaluation.",
   },
 ];
 
@@ -90,8 +90,9 @@ function Shell() {
   }, [setActiveTab]);
 
   // One shared pending-queue poll feeds both the tab badge and the oversight panel.
-  const pending = usePoll((s) => api.listQueue("pending", s), PENDING_POLL_MS, [ledgerTick]);
-  const pendingCount = pending.data?.cases.length ?? null;
+  const pending = usePoll((s) => api.listQueue("pending", s), activeTab === "oversight" ? 15_000 : PENDING_POLL_MS, [ledgerTick]);
+  const pendingCount = pending.error ? null : pending.data?.cases.length ?? null;
+  const health = usePoll(api.health, 25_000);
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, idx: number) => {
     let next: number | null = null;
@@ -118,7 +119,12 @@ function Shell() {
       </a>
 
       <div className="mx-auto flex max-w-[1440px] flex-col gap-5 px-5 py-5 lg:px-8">
-        <HeroStrip />
+        <HeroStrip health={health} />
+        {health.error ? (
+          <ErrorBanner title="API unavailable" message={errorMessage(health.error)} onRetry={health.reload} busy={health.loading} />
+        ) : pending.error ? (
+          <ErrorBanner title="Queue count unavailable" message={errorMessage(pending.error)} onRetry={pending.reload} busy={pending.loading} />
+        ) : null}
 
         <div className="flex flex-col gap-3">
           <div
@@ -174,22 +180,22 @@ function Shell() {
             className="tg-tab-panel"
           >
             <div className="flex flex-col gap-5">
-              <SegmentedControl label="Demo mode" options={DEMO_MODES} value={demoMode} onChange={setDemoMode} />
+              <SegmentedControl className="tg-modes" label="Demo mode" options={DEMO_MODES} value={demoMode} onChange={setDemoMode} />
               <div id="demo-mode-single" hidden={demoMode !== "single"}>
-                <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
                   <AttackPlayground
                     onLedgerChange={onLedgerChange}
                     onOpenQueue={onOpenQueue}
-                    className="xl:col-span-7"
+                    className="lg:col-span-7"
                   />
-                  <AgentChatCard onLedgerChange={onLedgerChange} className="xl:col-span-5" />
+                  <AgentChatCard onLedgerChange={onLedgerChange} className="lg:col-span-5" />
                 </div>
               </div>
               <div id="demo-mode-race" hidden={demoMode !== "race"}>
-                <RaceCard />
+                <RaceCard backend={health.error ? undefined : health.data?.sandbox_backend} onLedgerChange={onLedgerChange} />
               </div>
               <div id="demo-mode-trifecta" hidden={demoMode !== "trifecta"}>
-                <TrifectaChain />
+                <TrifectaChain onLedgerChange={onLedgerChange} />
               </div>
             </div>
           </div>
@@ -215,7 +221,7 @@ function Shell() {
               token={token}
               ledgerTick={ledgerTick}
               onLedgerChange={onLedgerChange}
-              pendingCount={pendingCount}
+              pending={pending}
               active={activeTab === "oversight"}
             />
           </div>

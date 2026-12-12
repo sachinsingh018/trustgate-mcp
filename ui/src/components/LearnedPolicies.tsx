@@ -39,7 +39,12 @@ export default function LearnedPolicies({ ledgerTick, active }: LearnedPoliciesP
       </div>
       {policies.error ? (
         <div className="mt-3">
-          <ErrorBanner message={errorMessage(policies.error)} title="policies unavailable" />
+          <ErrorBanner
+            message={errorMessage(policies.error)}
+            title="policies unavailable"
+            onRetry={policies.reload}
+            busy={policies.loading}
+          />
         </div>
       ) : null}
       {list.length > 0 ? (

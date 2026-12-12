@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { api, ApiError, errorMessage, type DirectionLogEntry } from "../api";
-import { Button, Empty, ErrorBanner, Spinner, usePoll } from "./ui";
+import { Empty, ErrorBanner, Spinner, useDrawer, usePoll } from "./ui";
 
 const OUTCOME_CLAMP_CHARS = 160;
 const INLINE_MARKUP = /\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;
@@ -40,43 +40,7 @@ function describeError(err: unknown): string {
 /** Right-side drawer that renders the human-gated DIRECTION_LOG as a vertical timeline. */
 export default function DirectionLogDrawer({ onClose }: { onClose: () => void }) {
   const log = usePoll(api.directionLog, null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus();
-    return () => {
-      previous?.focus();
-    };
-  }, []);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-        return;
-      }
-      if (event.key === "Tab" && dialogRef.current) {
-        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
+  const { dialogRef, closeRef } = useDrawer(onClose);
   const entries = log.data?.entries ?? [];
   const title = log.data?.title ?? "Direction Log";
 
@@ -95,9 +59,13 @@ export default function DirectionLogDrawer({ onClose }: { onClose: () => void })
         className="tg-drawer-panel tg-scroll flex h-full w-full max-w-xl flex-col overflow-y-auto border-l border-ink-700 bg-ink-900 shadow-[0_0_60px_-10px_rgb(0_0_0/0.9)]"
       >
         <header className="flex items-center gap-3 border-b border-ink-700 px-5 py-4">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="text-[10px] uppercase tracking-[0.2em] text-ink-400">Human-gated build timeline</div>
-            <h3 id="direction-log-title" className="truncate text-sm font-semibold uppercase tracking-[0.14em] text-ink-100">
+            <h3
+              id="direction-log-title"
+              title={title}
+              className="truncate text-sm font-semibold uppercase tracking-[0.14em] text-ink-100"
+            >
               {title}
             </h3>
           </div>
@@ -105,22 +73,22 @@ export default function DirectionLogDrawer({ onClose }: { onClose: () => void })
             ref={closeRef}
             type="button"
             onClick={onClose}
-            className="tg-press ml-auto shrink-0 rounded-md border border-ink-600 px-2.5 py-1 font-mono text-[11px] text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+            className="tg-press shrink-0 rounded-md border border-ink-600 px-2.5 py-1 font-mono text-[11px] text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
           >
             Close (Esc)
           </button>
         </header>
         <div className="flex-1 space-y-5 p-5">
           {log.error !== null ? (
-            <div className="flex flex-col items-start gap-3">
-              <ErrorBanner title="Direction log unavailable" message={describeError(log.error)} />
-              <Button variant="ghost" onClick={log.reload}>
-                Retry
-              </Button>
-            </div>
+            <ErrorBanner
+              title="Direction log unavailable"
+              message={describeError(log.error)}
+              onRetry={log.reload}
+              busy={log.loading}
+            />
           ) : null}
           {log.data === null && log.error === null ? (
-            <div className="flex items-center gap-3 text-xs text-ink-400">
+            <div role="status" className="flex items-center gap-3 text-xs text-ink-400">
               <Spinner /> Loading direction log
             </div>
           ) : null}
@@ -136,7 +104,7 @@ function Timeline({ entries }: { entries: readonly DirectionLogEntry[] }) {
   return (
     <div className="relative">
       <div aria-hidden className="absolute bottom-4 left-4 top-4 w-px bg-ink-700" />
-      <ol className="relative flex flex-col gap-5">
+      <ol aria-label="Direction log entries" className="relative flex flex-col gap-5">
         {entries.map((entry) => (
           <TimelineItem key={entry.index} entry={entry} />
         ))}
@@ -147,6 +115,7 @@ function Timeline({ entries }: { entries: readonly DirectionLogEntry[] }) {
 
 function TimelineItem({ entry }: { entry: DirectionLogEntry }) {
   const [expanded, setExpanded] = useState(false);
+  const outcomeId = useId();
   const clamped = entry.outcome.length > OUTCOME_CLAMP_CHARS;
 
   return (
@@ -156,19 +125,23 @@ function TimelineItem({ entry }: { entry: DirectionLogEntry }) {
       </span>
       <div className="min-w-0 flex-1 space-y-2 rounded-lg border border-ink-700 bg-ink-850 p-3">
         <span className="block font-mono text-[10px] text-ink-400">{entry.timestamp}</span>
-        <div className="text-sm font-bold text-ink-100">{renderInline(entry.decision)}</div>
-        <p className="text-xs leading-5 text-ink-300">{renderInline(entry.why)}</p>
+        <div className="break-words text-sm font-bold text-ink-100">{renderInline(entry.decision)}</div>
+        <p className="break-words text-xs leading-5 text-ink-300">{renderInline(entry.why)}</p>
         <div className="space-y-1">
           <div className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Outcome</div>
-          <p className={`text-xs leading-5 text-ink-200 ${clamped && !expanded ? "line-clamp-3" : ""}`}>
+          <p
+            id={outcomeId}
+            className={`break-words text-xs leading-5 text-ink-200 ${clamped && !expanded ? "line-clamp-3" : ""}`}
+          >
             {renderInline(entry.outcome)}
           </p>
           {clamped ? (
             <button
               type="button"
               aria-expanded={expanded}
+              aria-controls={outcomeId}
               onClick={() => setExpanded((value) => !value)}
-              className="text-[10px] uppercase tracking-wider text-signal hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
+              className="rounded-sm text-[10px] uppercase tracking-wider text-signal hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
             >
               {expanded ? "Show less" : "Show more"}
             </button>

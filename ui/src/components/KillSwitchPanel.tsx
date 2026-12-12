@@ -1,6 +1,7 @@
 // Global kill switch: quarantines one MCP server for every session and agent. Admin-gated and two-step (arm, then fire).
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, errorMessage, type KillSwitchResponse, type QueueCase } from "../api";
+import { useAuth } from "../auth";
 import { Button, ErrorBanner, Hash, UnlockPrompt, usePoll } from "./ui";
 
 const SERVER_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
@@ -19,6 +20,8 @@ interface KillSwitchPanelProps {
 
 export default function KillSwitchPanel(props: KillSwitchPanelProps) {
   const [open, setOpen] = useState(false);
+  // Lifted so Close cannot unmount the form while a quarantine is in flight and drop its receipt.
+  const [busy, setBusy] = useState(false);
   return (
     <section aria-labelledby="kill-switch-title" className="rounded-2xl border border-threat/30 bg-threat/[0.03]">
       <div className="flex flex-wrap items-center gap-3 px-5 py-4">
@@ -30,27 +33,38 @@ export default function KillSwitchPanel(props: KillSwitchPanelProps) {
             Instantly quarantine one MCP server for every session and agent. Use only when a server is compromised.
           </p>
         </div>
-        <Button variant={open ? "ghost" : "threat"} onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <Button
+          variant={open ? "ghost" : "threat"}
+          disabled={busy}
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+        >
           {open ? "Close" : "Open kill switch"}
         </Button>
       </div>
       {open ? (
         <div className="border-t border-threat/20 p-5">
-          <KillSwitchForm {...props} />
+          <KillSwitchForm {...props} busy={busy} setBusy={setBusy} />
         </div>
       ) : null}
     </section>
   );
 }
 
-function KillSwitchForm({ token, ledgerTick, onLedgerChange, active }: KillSwitchPanelProps) {
+interface KillSwitchFormProps extends KillSwitchPanelProps {
+  busy: boolean;
+  setBusy: (value: boolean) => void;
+}
+
+function KillSwitchForm({ token, ledgerTick, onLedgerChange, active, busy, setBusy }: KillSwitchFormProps) {
   // Server options load only once the danger zone is opened.
   const queue = usePoll((s) => api.listQueue("all", s), null, [ledgerTick], active);
   const [serverId, setServerId] = useState("");
   const [reason, setReason] = useState("");
   const [armed, setArmed] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { requestUnlock } = useAuth();
+  useEffect(() => setArmed(false), [token, active]);
   const [receipt, setReceipt] = useState<KillSwitchResponse | null>(null);
 
   const hasToken = token.trim().length > 0;
@@ -61,27 +75,34 @@ function KillSwitchForm({ token, ledgerTick, onLedgerChange, active }: KillSwitc
   const options = serverOptions(queue.data?.cases ?? []);
   const disabledTitle = hasToken ? undefined : TOKEN_HINT;
 
+  // Any change to the target or reason voids the pending confirmation and any stale error.
+  const edit = () => {
+    setArmed(false);
+    setError(null);
+  };
   const editServer = (value: string) => {
     setServerId(value);
-    setArmed(false);
+    edit();
   };
   const editReason = (value: string) => {
     setReason(value);
-    setArmed(false);
+    edit();
   };
 
   const fire = async () => {
+    if (!ready || !armed) return;
     setBusy(true);
     setError(null);
     try {
       const res = await api.killSwitch({ server_id: sid, reason: reasonText }, token);
       setReceipt(res);
       setReason("");
+      setArmed(false);
       onLedgerChange();
     } catch (err) {
       setError(errorMessage(err));
-    } finally {
       setArmed(false);
+    } finally {
       setBusy(false);
     }
   };
@@ -124,6 +145,14 @@ function KillSwitchForm({ token, ledgerTick, onLedgerChange, active }: KillSwitc
           />
         </label>
       </div>
+      {queue.error ? (
+        <ErrorBanner
+          message={errorMessage(queue.error)}
+          title="server list unavailable"
+          onRetry={queue.reload}
+          busy={queue.loading}
+        />
+      ) : null}
       {sid.length > 0 && !serverValid ? (
         <p className="text-[11px] text-threat">
           Server id must be 1 to 128 letters, digits, dots, underscores or hyphens.
@@ -160,13 +189,24 @@ function KillSwitchForm({ token, ledgerTick, onLedgerChange, active }: KillSwitc
             <span className="text-[11px] text-threat">Armed. The next click quarantines {sid} everywhere.</span>
           </>
         ) : (
-          <Button variant="threat" disabled={!ready} title={disabledTitle} onClick={() => setArmed(true)}>
+          <Button variant="threat" disabled={!ready} title={disabledTitle} onClick={() => { setError(null); setArmed(true); }}>
             Arm kill switch
           </Button>
         )}
       </div>
 
-      {error ? <ErrorBanner message={error} title="kill switch failed" /> : null}
+      {error ? (
+        <ErrorBanner
+          message={`${error} Retry requires another confirmation.`}
+          title="Quarantine not confirmed"
+          onRetry={() => {
+            if (!hasToken) return requestUnlock();
+            setError(null);
+            setArmed(true);
+          }}
+          busy={busy}
+        />
+      ) : null}
       {receipt ? <QuarantineReceipt receipt={receipt} onDismiss={() => setReceipt(null)} /> : null}
     </div>
   );

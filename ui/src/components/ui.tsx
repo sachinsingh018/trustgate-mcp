@@ -1,7 +1,7 @@
 // Shared Mission Control primitives. Panels compose these; do not fork the palette.
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useAuth } from "../auth";
-import { ApiError, errorMessage, type Decision, type Severity, type ThreatFinding } from "../api";
+import type { Decision, Severity, ThreatFinding } from "../api";
 
 export type Tone = "safe" | "pause" | "threat" | "signal" | "muted";
 
@@ -51,16 +51,16 @@ export function Panel(props: {
     <section
       id={props.id}
       aria-labelledby={headingId}
-      className={`flex min-w-0 flex-col rounded-2xl border border-ink-700/70 bg-ink-900/70 ${props.className ?? ""}`}
+      className={`tg-panel flex min-w-0 flex-col rounded-2xl border border-ink-700 bg-ink-900 ${props.className ?? ""}`}
     >
-      <header className="flex items-start gap-4 px-5 pt-5">
+      <header className="flex flex-col items-start gap-3 px-5 pt-5 sm:flex-row sm:gap-4">
         <div className="min-w-0 flex-1">
-          <h2 id={headingId} className="text-[15px] font-semibold tracking-tight text-ink-100">
+          <h2 id={headingId} className="text-lg font-semibold leading-6 tracking-tight text-ink-100">
             {props.title}
           </h2>
           {props.subtitle ? <p className="mt-1 text-[13px] leading-5 text-ink-400">{props.subtitle}</p> : null}
         </div>
-        {props.actions ? <div className="flex shrink-0 items-center gap-2">{props.actions}</div> : null}
+        {props.actions ? <div className="flex max-w-full flex-wrap items-center gap-2 sm:max-w-[55%]">{props.actions}</div> : null}
       </header>
       <div className={`flex-1 p-5 ${props.bodyClassName ?? ""}`}>{props.children}</div>
     </section>
@@ -80,7 +80,7 @@ export function Badge(props: { tone?: Tone; mono?: boolean; title?: string; chil
   return (
     <span
       title={props.title}
-      className={`inline-flex items-center gap-1 whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-medium leading-4 ${props.mono ? "font-mono" : ""} ${toneClasses(props.tone ?? "muted")}`}
+      className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold leading-4 [overflow-wrap:anywhere] ${props.mono ? "font-mono" : ""} ${toneClasses(props.tone ?? "muted")}`}
     >
       {props.children}
     </span>
@@ -135,7 +135,7 @@ export function Button(props: {
       disabled={props.disabled || props.busy}
       aria-busy={props.busy || undefined}
       aria-expanded={props["aria-expanded"]}
-      className={`tg-press inline-flex min-h-8 items-center justify-center gap-2 rounded-md border px-3 py-1.5 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-50 ${BUTTON_CLASSES[props.variant ?? "ghost"]} ${props.className ?? ""}`}
+      className={`tg-press inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border px-3.5 py-1.5 text-[13px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-50 ${BUTTON_CLASSES[props.variant ?? "ghost"]} ${props.className ?? ""}`}
     >
       {props.busy ? <Spinner /> : null}
       {props.children}
@@ -154,31 +154,47 @@ export function Spinner() {
 
 /** Monospace hash with middle truncation and copy-to-clipboard. */
 export function Hash({ value, head = 10, tail = 6, className }: { value: string; head?: number; tail?: number; className?: string }) {
-  const [copied, setCopied] = useState(false);
+  const [feedback, setFeedback] = useState("");
   const short = value.length > head + tail + 1 ? `${value.slice(0, head)}…${value.slice(-tail)}` : value;
-  const copy = useCallback(() => {
-    void navigator.clipboard?.writeText(value).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1200);
-    });
-  }, [value]);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(""), 1800);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setFeedback("Copied");
+    } catch {
+      setFeedback("Copy failed");
+    }
+  };
   return (
     <button
       type="button"
       onClick={copy}
-      title={copied ? "copied" : value}
+      title={value}
+      aria-live="polite"
       className={`rounded-sm font-mono text-[11px] tabular-nums text-ink-300 hover:text-signal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${className ?? ""}`}
     >
-      {copied ? "copied" : short}
+      {feedback || short}
     </button>
   );
 }
 
-export function ErrorBanner({ message, title }: { message: string; title?: string }) {
+export function ErrorBanner({ message, title, onRetry, busy }: {
+  message: string;
+  title?: string;
+  onRetry?: () => void;
+  busy?: boolean;
+}) {
   return (
-    <div role="alert" className="rounded-md border border-threat/50 bg-threat/10 px-3 py-2 text-xs text-threat">
-      {title ? <div className="font-semibold uppercase tracking-wider">{title}</div> : null}
-      <div className="font-mono">{message}</div>
+    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-pause/35 bg-pause/[.06] px-4 py-3 text-[13px] leading-5">
+      <div className="min-w-36 flex-1 text-ink-200">
+        {title ? <div className="font-semibold text-pause first-letter:uppercase">{title}</div> : null}
+        {message}
+      </div>
+      {onRetry && <Button busy={busy} onClick={onRetry}>Retry</Button>}
     </div>
   );
 }
@@ -241,7 +257,7 @@ export function SegmentedControl<T extends string>({
     <div
       role="radiogroup"
       aria-label={label}
-      className={`inline-flex max-w-full flex-wrap self-start overflow-hidden rounded-md border border-ink-600 ${className ?? ""}`}
+      className={`inline-flex max-w-full flex-wrap gap-1 self-start rounded-xl border border-ink-700 bg-ink-950/70 p-1 ${className ?? ""}`}
     >
       {options.map((option, idx) => {
         const checked = option.value === value;
@@ -258,8 +274,8 @@ export function SegmentedControl<T extends string>({
             disabled={disabled}
             onClick={() => onChange(option.value)}
             onKeyDown={(e) => onKeyDown(e, idx)}
-            className={`tg-press px-3 py-1.5 text-xs font-semibold tracking-wide focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-50 ${
-              checked ? "bg-signal/20 text-signal" : "bg-ink-800 text-ink-300 hover:text-ink-100"
+            className={`tg-press rounded-lg border px-3 py-1.5 text-[13px] font-semibold focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-50 ${
+              checked ? "border-signal/35 bg-signal/15 text-signal" : "border-transparent text-ink-300 hover:bg-ink-800 hover:text-ink-100"
             }`}
           >
             {option.label}
@@ -270,12 +286,11 @@ export function SegmentedControl<T extends string>({
   );
 }
 
-/** Run-button errors: a rate-limit 429 gets a plain hint; every other failure keeps the API message. */
-export function runErrorMessage(err: unknown): string {
-  if (err instanceof ApiError && err.status === 429) {
-    return "Too many runs in a short time. Wait a few seconds and try again.";
-  }
-  return errorMessage(err);
+export interface PollState<T> {
+  data: T | null;
+  error: unknown;
+  loading: boolean;
+  reload: () => void;
 }
 
 /**
@@ -287,7 +302,7 @@ export function usePoll<T>(
   intervalMs: number | null,
   deps: readonly unknown[] = [],
   enabled = true,
-): { data: T | null; error: unknown; loading: boolean; reload: () => void } {
+): PollState<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
@@ -401,7 +416,9 @@ export function Popover(props: {
   }, [open, onOpenChange]);
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} onBlur={(event) => {
+      if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) onOpenChange(false);
+    }}>
       <button
         ref={triggerRef}
         type="button"
@@ -420,13 +437,47 @@ export function Popover(props: {
           ref={panelRef}
           role="dialog"
           aria-label={props.panelLabel}
-          className={`tg-popover absolute right-0 top-full z-40 mt-2 max-w-[calc(100vw-2rem)] rounded-xl border border-ink-700 bg-ink-900 p-4 shadow-[0_24px_48px_-12px_rgb(0_0_0/0.8)] ${props.widthClass ?? "w-80"}`}
+          className={`tg-popover tg-scroll absolute right-0 top-full z-40 mt-2 max-h-[calc(100dvh-12rem)] max-w-[calc(100vw-2.5rem)] overflow-y-auto rounded-xl border border-ink-600 bg-ink-900 p-4 shadow-2xl md:max-h-[calc(100dvh-6rem)] ${props.widthClass ?? "w-80"}`}
         >
           {props.children}
         </div>
       ) : null}
     </div>
   );
+}
+
+/** Keep focus and scroll inside the drawer, then restore the original trigger. */
+export function useDrawer(onClose: () => void) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+      const dialog = dialogRef.current;
+      if (!dialog || event.key !== "Tab") return;
+      const controls = dialog.querySelectorAll<HTMLElement>(
+        'button:enabled, a[href], input:enabled, select:enabled, textarea:enabled, summary, [tabindex="0"]',
+      );
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      const active = document.activeElement;
+      if (!dialog.contains(active) || active === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = overflow;
+      if (previous instanceof HTMLElement) previous.focus();
+    };
+  }, [onClose]);
+  return { dialogRef, closeRef };
 }
 
 /** Inline prompt on an admin-only action while locked: one click opens the header Admin Auth popover. */

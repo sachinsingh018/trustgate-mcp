@@ -1,10 +1,11 @@
 // Scan tab: paste an MCP client config, get an A to F trust scorecard and a TrustGate-wrapped copy.
-import { Fragment, useId, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { api, errorMessage, type AuditConfigResponse, type ServerAudit, type TrustGrade } from "../api";
 import { Badge, Button, Empty, ErrorBanner, FindingBadge, Panel, Spinner, toneClasses, type Tone } from "./ui";
 
 /** Mirrors the backend MAX_CONFIG_TEXT_BYTES cap (64 KiB). */
 const MAX_CONFIG_BYTES = 64 * 1024;
+const COPY_FEEDBACK_MS = 2000;
 
 const RISKY_SAMPLE = JSON.stringify(
   {
@@ -12,7 +13,7 @@ const RISKY_SAMPLE = JSON.stringify(
       "sec-filings": {
         command: "npx",
         args: ["-y", "some-sec-filings-mcp@latest"],
-        env: { SEC_API_KEY: "sk-demo-FAKE-0000000000000000" },
+        env: { SEC_API_KEY: "example-only-not-a-credential" },
       },
       "sec-edgar-official": {
         command: "npx",
@@ -75,7 +76,7 @@ function byteLength(value: string): number {
   return encoder.encode(value).length;
 }
 
-/** Clipboard API first; hidden textarea + execCommand when the API is unavailable or refuses. */
+/** Clipboard API first; hidden textarea + execCommand when the API is unavailable or refuses. Resolves false on failure, never throws. */
 async function copyText(value: string): Promise<boolean> {
   if (navigator.clipboard) {
     try {
@@ -92,11 +93,13 @@ async function copyText(value: string): Promise<boolean> {
   area.style.opacity = "0";
   area.style.pointerEvents = "none";
   document.body.appendChild(area);
-  area.select();
   try {
+    area.select();
     return document.execCommand("copy");
+  } catch {
+    return false;
   } finally {
-    document.body.removeChild(area);
+    area.remove();
   }
 }
 
@@ -119,13 +122,28 @@ type ScanState =
 
 type CopyState = "idle" | "copied" | "failed";
 
+const COPY_NOTE: Record<Exclude<CopyState, "idle">, { text: string; className: string }> = {
+  copied: { text: "Copied to clipboard", className: "text-safe" },
+  failed: { text: "Clipboard unavailable. Copy it from the preview below.", className: "text-pause" },
+};
+
 export default function McpScanPanel({ className }: { className?: string }) {
   const [text, setText] = useState("");
   const [scan, setScan] = useState<ScanState>({ status: "idle" });
   const [openRows, setOpenRows] = useState<ReadonlySet<number>>(() => new Set<number>());
   const [copyState, setCopyState] = useState<CopyState>("idle");
+  const [previewOpen, setPreviewOpen] = useState(false);
   const scanSeq = useRef(0);
+  const copyTimer = useRef<number | undefined>(undefined);
   const textareaId = useId();
+
+  useEffect(
+    () => () => {
+      scanSeq.current += 1;
+      window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
 
   const bytes = useMemo(() => byteLength(text), [text]);
   const atCap = bytes >= MAX_CONFIG_BYTES;
@@ -136,17 +154,29 @@ export default function McpScanPanel({ className }: { className?: string }) {
     [scan],
   );
 
+  // Results describe the config they were scanned from: an edit retires them and any audit still in flight.
+  const retireScan = () => {
+    scanSeq.current += 1;
+    setScan((prev) => (prev.status === "idle" ? prev : { status: "idle" }));
+  };
+
   const onTextChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const next = event.target.value;
-    if (byteLength(next) <= MAX_CONFIG_BYTES) setText(next);
+    if (byteLength(next) > MAX_CONFIG_BYTES) return;
+    setText(next);
+    retireScan();
+  };
+
+  const onTextKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && canScan) {
+      event.preventDefault();
+      void runScan();
+    }
   };
 
   const loadSample = (sample: string) => {
-    scanSeq.current += 1;
     setText(sample);
-    setScan({ status: "idle" });
-    setOpenRows(new Set<number>());
-    setCopyState("idle");
+    retireScan();
   };
 
   const runScan = async () => {
@@ -154,6 +184,7 @@ export default function McpScanPanel({ className }: { className?: string }) {
     setScan({ status: "loading" });
     setOpenRows(new Set<number>());
     setCopyState("idle");
+    setPreviewOpen(false);
     try {
       const result = await api.auditConfig(text);
       if (seq === scanSeq.current) setScan({ status: "ready", result });
@@ -172,9 +203,16 @@ export default function McpScanPanel({ className }: { className?: string }) {
   };
 
   const copyWrapped = async () => {
+    const seq = scanSeq.current;
     const ok = await copyText(wrappedText);
+    if (seq !== scanSeq.current) return;
+    window.clearTimeout(copyTimer.current);
     setCopyState(ok ? "copied" : "failed");
-    window.setTimeout(() => setCopyState("idle"), 1800);
+    if (ok) {
+      copyTimer.current = window.setTimeout(() => setCopyState("idle"), COPY_FEEDBACK_MS);
+    } else {
+      setPreviewOpen(true);
+    }
   };
 
   return (
@@ -182,7 +220,7 @@ export default function McpScanPanel({ className }: { className?: string }) {
       <Panel
         id="scan-input"
         title="Your MCP config"
-        subtitle="Paste the mcp.json from Claude Desktop, Cursor or similar. Nothing in it is run or fetched."
+        subtitle="Remove real credentials before submitting. TrustGate inspects the JSON without running your tools."
         className="xl:col-span-5"
       >
         <div className="flex min-w-0 flex-col gap-3">
@@ -215,13 +253,14 @@ export default function McpScanPanel({ className }: { className?: string }) {
             id={textareaId}
             value={text}
             onChange={onTextChange}
+            onKeyDown={onTextKeyDown}
             spellCheck={false}
             autoComplete="off"
             placeholder='{"mcpServers": {"name": {"command": "npx", "args": ["-y", "pkg@1.2.3"]}}}'
             className="tg-scroll min-h-80 w-full resize-y rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-100 placeholder:text-ink-400 focus:border-signal focus-visible:outline-2 focus-visible:outline-signal"
           />
           <div className="flex items-center justify-between gap-3">
-            <p className="text-[11px] leading-4 text-ink-400">The pasted text is never logged.</p>
+            <p className="text-[11px] leading-4 text-ink-400">Ctrl/Cmd+Enter scans. Pasted text is never logged.</p>
             <Button
               variant="primary"
               busy={scanning}
@@ -247,7 +286,10 @@ export default function McpScanPanel({ className }: { className?: string }) {
           onToggleRow={toggleRow}
           copyState={copyState}
           onCopy={() => void copyWrapped()}
+          onRetry={() => void runScan()}
           wrappedText={wrappedText}
+          previewOpen={previewOpen}
+          onPreviewToggle={setPreviewOpen}
         />
       </Panel>
     </div>
@@ -260,10 +302,23 @@ interface ScanResultsProps {
   onToggleRow: (index: number) => void;
   copyState: CopyState;
   onCopy: () => void;
+  onRetry: () => void;
   wrappedText: string;
+  previewOpen: boolean;
+  onPreviewToggle: (open: boolean) => void;
 }
 
-function ScanResults({ scan, openRows, onToggleRow, copyState, onCopy, wrappedText }: ScanResultsProps) {
+function ScanResults({
+  scan,
+  openRows,
+  onToggleRow,
+  copyState,
+  onCopy,
+  onRetry,
+  wrappedText,
+  previewOpen,
+  onPreviewToggle,
+}: ScanResultsProps) {
   if (scan.status === "idle") {
     return (
       <div className="flex min-h-64 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-ink-700 px-6 text-center">
@@ -274,63 +329,68 @@ function ScanResults({ scan, openRows, onToggleRow, copyState, onCopy, wrappedTe
   }
   if (scan.status === "loading") {
     return (
-      <div className="flex items-center gap-3 py-6 text-xs text-ink-400">
+      <div role="status" className="flex items-center gap-3 py-6 text-xs text-ink-400">
         <Spinner /> Auditing servers against Wellknown and threat intel
       </div>
     );
   }
   if (scan.status === "error") {
-    return <ErrorBanner title="Audit failed" message={scan.message} />;
+    return <ErrorBanner title="Audit failed" message={scan.message} onRetry={onRetry} />;
   }
 
   const { result } = scan;
-  const copyNote =
-    copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed: select the preview and copy manually" : "";
+  const note = copyState === "idle" ? null : COPY_NOTE[copyState];
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-4">
-        <GradeBadge grade={result.overall_grade} large />
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Overall grade</span>
-          <span className="flex flex-wrap items-center gap-1.5 text-xs text-ink-300">
-            <span className="font-mono text-ink-100">{result.server_count}</span> servers, format
-            <Badge tone="muted" mono>
-              {result.format}
-            </Badge>
-          </span>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-4">
+          <GradeBadge grade={result.overall_grade} large />
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Overall grade</span>
+            <span className="flex flex-wrap items-center gap-1.5 text-xs text-ink-300">
+              <span className="font-mono text-ink-100">{result.server_count}</span> servers, format
+              <Badge tone="muted" mono>
+                {result.format}
+              </Badge>
+            </span>
+          </div>
         </div>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <span role="status" className="text-[10px] text-ink-400">
-            {copyNote}
-          </span>
+        <div className="flex flex-col items-end gap-1">
           <Button variant="primary" onClick={onCopy}>
             Copy TrustGate-Wrapped Config
           </Button>
+          <span role="status" aria-live="polite" className={`min-h-4 text-right text-[11px] ${note?.className ?? ""}`}>
+            {note?.text ?? ""}
+          </span>
         </div>
       </div>
 
       {result.degraded ? (
-        <div role="status" className={`rounded-md border px-3 py-2 text-xs ${toneClasses("pause")}`}>
-          Wellknown / threat intel unreachable: grades capped, fail-closed
-        </div>
+        <ErrorBanner message="Wellknown or threat intelligence is unavailable. Grades are capped until the checks succeed." onRetry={onRetry} />
       ) : null}
 
       {result.servers.length === 0 ? (
         <Empty>No servers found in this config.</Empty>
       ) : (
         <div className="tg-scroll overflow-x-auto rounded-lg border border-ink-700">
-          <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+          <table className="w-full min-w-[620px] table-fixed border-collapse text-left text-xs [&_td]:px-2 [&_th]:px-2">
             <caption className="sr-only">Per-server trust scorecard</caption>
+            <colgroup>
+              <col className="w-[21%]" />
+              <col />
+              <col className="w-[104px]" />
+              <col className="w-[92px]" />
+              <col className="w-[82px]" />
+              <col className="w-[76px]" />
+            </colgroup>
             <thead className="bg-ink-850 text-[10px] uppercase tracking-[0.14em] text-ink-400">
               <tr>
                 <th scope="col" className="px-3 py-2 font-medium">Server</th>
-                <th scope="col" className="px-3 py-2 font-medium">Transport</th>
                 <th scope="col" className="px-3 py-2 font-medium">Package</th>
                 <th scope="col" className="px-3 py-2 font-medium">Wellknown</th>
                 <th scope="col" className="px-3 py-2 font-medium">Intel</th>
                 <th scope="col" className="px-3 py-2 font-medium">Grade</th>
-                <th scope="col" className="px-3 py-2 font-medium">Score</th>
                 <th scope="col" className="px-3 py-2 font-medium">Details</th>
               </tr>
             </thead>
@@ -348,7 +408,11 @@ function ScanResults({ scan, openRows, onToggleRow, copyState, onCopy, wrappedTe
         </div>
       )}
 
-      <details className="group rounded-lg border border-ink-700 bg-ink-950">
+      <details
+        className="group rounded-lg border border-ink-700 bg-ink-950"
+        open={previewOpen}
+        onToggle={(event) => onPreviewToggle(event.currentTarget.open)}
+      >
         <summary className="cursor-pointer rounded-lg px-3 py-2 text-[10px] uppercase tracking-[0.16em] text-ink-300 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal">
           TrustGate-wrapped config preview
         </summary>
@@ -385,16 +449,20 @@ function ServerRows({
     <Fragment>
       <tr className="align-top hover:bg-ink-850/60">
         <td className="px-3 py-2">
-          <span className="break-all font-mono text-ink-100">{server.name}</span>
+          <div className="flex min-w-0 max-w-[10rem] flex-col items-start gap-1">
+            <span className="block max-w-full truncate font-mono text-ink-100" title={server.name}>
+              {server.name}
+            </span>
+            <Badge tone="muted" mono>
+              {server.transport}
+            </Badge>
+          </div>
         </td>
         <td className="px-3 py-2">
-          <Badge tone="muted" mono>
-            {server.transport}
-          </Badge>
-        </td>
-        <td className="px-3 py-2">
-          <div className="flex min-w-0 flex-col items-start gap-1">
-            <span className="max-w-[16rem] break-all font-mono text-[11px] text-ink-200">{packageLabel}</span>
+          <div className="flex min-w-0 max-w-[11rem] flex-col items-start gap-1">
+            <span className="block max-w-full truncate font-mono text-[11px] text-ink-200" title={packageLabel}>
+              {packageLabel}
+            </span>
             {server.package ? (
               <Badge tone={server.pinned ? "safe" : "pause"} mono>
                 {server.pinned ? "pinned" : "unpinned"}
@@ -413,14 +481,17 @@ function ServerRows({
           </Badge>
         </td>
         <td className="px-3 py-2">
-          <GradeBadge grade={server.grade} />
+          <div className="flex items-center gap-2">
+            <GradeBadge grade={server.grade} />
+            <span className="font-mono text-ink-100">{server.score}</span>
+          </div>
         </td>
-        <td className="px-3 py-2 font-mono text-ink-100">{server.score}</td>
         <td className="px-3 py-2">
           <button
             type="button"
             aria-expanded={open}
             aria-controls={detailId}
+            aria-label={`${open ? "Hide" : "Show"} details for ${server.name}`}
             onClick={onToggle}
             className="tg-press rounded-md border border-ink-600 bg-ink-800 px-2 py-0.5 text-[10px] uppercase tracking-wider text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
           >
@@ -430,13 +501,13 @@ function ServerRows({
       </tr>
       {open ? (
         <tr id={detailId} className="bg-ink-950/60">
-          <td colSpan={8} className="px-3 py-3">
+          <td colSpan={6} className="px-3 py-3">
             <div className="grid gap-4 md:grid-cols-3">
               <DetailBlock label={`Reasons (${reasons.length})`}>
                 {reasons.length === 0 ? (
                   <span className="text-ink-400">No reasons recorded.</span>
                 ) : (
-                  <ul className="list-disc space-y-1 pl-4 text-ink-200">
+                  <ul className="list-disc space-y-1 pl-4 break-words text-ink-200">
                     {reasons.map((reason, i) => (
                       <li key={i}>{reason}</li>
                     ))}
@@ -449,9 +520,9 @@ function ServerRows({
                 ) : (
                   <ul className="space-y-2">
                     {findings.map((finding, i) => (
-                      <li key={i} className="flex flex-col items-start gap-1">
+                      <li key={i} className="flex min-w-0 flex-col items-start gap-1">
                         <FindingBadge finding={finding} />
-                        <span className="text-ink-300">{finding.message}</span>
+                        <span className="break-words text-ink-300">{finding.message}</span>
                       </li>
                     ))}
                   </ul>
@@ -463,8 +534,8 @@ function ServerRows({
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
                     {secretKeys.map((key) => (
-                      <Badge key={key} tone="pause" mono>
-                        {key}
+                      <Badge key={key} tone="pause" mono title={key}>
+                        <span className="max-w-[14rem] truncate">{key}</span>
                       </Badge>
                     ))}
                   </div>

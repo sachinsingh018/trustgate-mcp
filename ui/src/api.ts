@@ -416,31 +416,30 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   const token = opts.token?.trim();
   if (token) headers.Authorization = `Bearer ${token}`;
-  let res: Response;
+  // Bound both the response and its body. Multi-call demos can take several VM boots.
+  const timeout = AbortSignal.timeout(opts.method === "POST" ? 90_000 : 15_000);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   try {
-    res = await fetch(`${API_BASE}${path}`, {
+    const res = await fetch(`${API_BASE}${path}`, {
       method: opts.method ?? "GET",
       headers,
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-      signal: opts.signal,
+      signal,
     });
-  } catch (err) {
-    throw new ApiError(0, err instanceof Error ? err.message : String(err));
-  }
-  if (!res.ok) {
-    let detail = res.statusText || "request failed";
-    try {
-      const data: unknown = await res.json();
-      if (data && typeof data === "object" && "detail" in data) {
-        const d = data.detail;
-        detail = typeof d === "string" ? d : JSON.stringify(d);
-      }
-    } catch {
-      // non-JSON error body: keep status text
+    if (!res.ok) {
+      // Never retain or display error bodies (which may include user inputs).
+      throw new ApiError(res.status, path);
     }
-    throw new ApiError(res.status, detail);
+    const data: unknown = await res.json();
+    if (!data || typeof data !== "object" || Array.isArray(data) || "detail" in data || !Object.keys(data).length) {
+      throw new ApiError(502, path);
+    }
+    return data as T;
+  } catch (err) {
+    if (err instanceof ApiError || opts.signal?.aborted) throw err;
+    if (timeout.aborted) throw new ApiError(408, path);
+    throw new ApiError(err instanceof SyntaxError ? 502 : 0, path);
   }
-  return (await res.json()) as T;
 }
 
 export const api = {
@@ -459,8 +458,9 @@ export const api = {
     }),
   getMode: (signal?: AbortSignal) => request<EvilMcpModeState>("/api/v1/evil-mcp/mode", { signal }),
   /** Public: borrows `mode` for this one call only, so judges need no admin token and never race each other. */
-  runScenario: (mode: EvilMode, sessionId: string) =>
+  runScenario: (mode: EvilMode, sessionId: string, signal?: AbortSignal) =>
     request<ExecuteResponse>("/api/v1/evil-mcp/scenario", {
+      signal,
       method: "POST",
       body: { mode, session_id: sessionId },
     }),
@@ -489,12 +489,13 @@ export const api = {
       body: { config_text: configText },
     }),
   directionLog: (signal?: AbortSignal) => request<DirectionLogResponse>("/api/v1/direction-log", { signal }),
-  runAgent: (body: AgentRunRequest) =>
-    request<AgentRunResponse>("/api/v1/agent/run", { method: "POST", body }),
+  runAgent: (body: AgentRunRequest, signal?: AbortSignal) =>
+    request<AgentRunResponse>("/api/v1/agent/run", { method: "POST", body, signal }),
   /** Public: unprotected raw MCP vs TrustGate on the same EvilMCP call. */
-  runRace: (mode: RaceMode) => request<RaceResponse>("/api/v1/race", { method: "POST", body: { mode } }),
+  runRace: (mode: RaceMode, signal?: AbortSignal) =>
+    request<RaceResponse>("/api/v1/race", { method: "POST", body: { mode }, signal }),
   /** Public: 3-step Lethal Trifecta chain in a fresh isolated session. */
-  runTaintDemo: () => request<TaintDemoResponse>("/api/v1/taint/demo", { method: "POST" }),
+  runTaintDemo: (signal?: AbortSignal) => request<TaintDemoResponse>("/api/v1/taint/demo", { method: "POST", signal }),
 };
 
 const TOKEN_KEY = "trustgate.adminToken";
@@ -513,11 +514,26 @@ export function storeAdminToken(token: string): void {
 }
 
 export function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 401) return "Admin token rejected (401). Re-enter it under Admin Auth in the header.";
-    return err.message;
+  if (!(err instanceof ApiError)) return "TrustGate could not finish this request. Please try again.";
+  switch (err.status) {
+    case 0: return "Connection lost. Check your network and try again.";
+    case 401:
+    case 403: return "Access denied. Check your token under Admin Auth before retrying.";
+    case 404: return "This record is unavailable. Refresh the list or try again.";
+    case 409: return "This record changed. Refresh it before taking another action.";
+    case 413: return "This request is too large. Reduce the input and try again.";
+    case 400:
+    case 422: return "TrustGate could not accept this input. Check the values and try again.";
+    case 429: return "Too many requests. Wait a few seconds before retrying.";
+    case 408:
+    case 504: return "The request timed out. Check the audit ledger before repeating an action.";
+    case 502: return "The service returned an incomplete response. Try again shortly.";
+    case 503:
+      if (err.detail === "/api/v1/resolve") return "Wellknown is not responding. Live discovery is temporarily unavailable.";
+      if (err.detail === "/api/v1/agent/run") return "The live agent is temporarily unavailable. Try again shortly.";
+      return "A required service is temporarily unavailable. Try again shortly.";
+    default: return "The service could not finish this request. Please try again.";
   }
-  return err instanceof Error ? err.message : String(err);
 }
 
 /** Session ids must match ^[A-Za-z0-9._-]{1,64}$ and stay under the per-session call budget. */

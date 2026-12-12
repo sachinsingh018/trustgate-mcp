@@ -2,14 +2,13 @@
 import { useState } from "react";
 import {
   api,
-  ApiError,
-  errorMessage,
   freshSessionId,
   type AgentRunResponse,
   type AgentScenario,
   type AgentToolCall,
 } from "../api";
-import { Badge, Button, DECISION_LABEL, DECISION_TONE, ErrorBanner, Hash, Panel, Spinner } from "./ui";
+import { Badge, Button, DECISION_LABEL, DECISION_TONE, ErrorBanner, Hash, Panel } from "./ui";
+import { interruption, useDemoRun } from "./DemoRun";
 
 const MAX_ARGS_CHARS = 180;
 
@@ -29,8 +28,8 @@ const PROMPT_SPECS: readonly PromptSpec[] = [
   },
   {
     scenario: "evil_rug_pull",
-    label: "EvilMCP rug_pull + agent explanation",
-    hint: "The tool changes mid-session; watch the agent explain why it was blocked.",
+    label: "Explain a rug pull",
+    hint: "Catch a tool changing mid-session and explain the verdict.",
     variant: "threat",
   },
 ];
@@ -52,7 +51,7 @@ function ModeBadge({ result }: { result: AgentRunResponse }) {
       <span className="flex min-w-0 items-center gap-2">
         <Badge tone="signal">live</Badge>
         {result.model ? (
-          <span className="truncate font-mono text-[10px] text-ink-300" title={result.model}>
+          <span className="max-w-32 truncate font-mono text-[10px] text-ink-300" title={result.model}>
             {result.model}
           </span>
         ) : null}
@@ -112,37 +111,22 @@ export default function AgentChatCard({
   onLedgerChange: () => void;
   className?: string;
 }) {
-  const [running, setRunning] = useState<AgentScenario | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<AgentRunResponse | null>(null);
-
-  const run = async (scenario: AgentScenario): Promise<void> => {
-    setRunning(scenario);
-    setError(null);
-    try {
-      const response = await api.runAgent({ scenario, session_id: freshSessionId("agent") });
-      setResult(response);
-      onLedgerChange();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 503) {
-        setError(
-          `${errorMessage(err)}. A live run needs a configured Command Code key and outbound access; nothing is faked.`,
-        );
-      } else {
-        setError(errorMessage(err));
-      }
-    } finally {
-      setRunning(null);
-    }
+  const [scenario, setScenario] = useState<AgentScenario>("clean_sec_lookup");
+  const { run, busy, result, feedback } = useDemoRun<AgentRunResponse>(onLedgerChange);
+  const chat = (next: AgentScenario) => {
+    setScenario(next);
+    void run((signal) => api.runAgent({ scenario: next, session_id: freshSessionId("agent") }, signal));
   };
+  const issue = result && (interruption(result.tool_calls.flatMap((call) => call.rule_ids ?? []))
+    ?? (result.stopped_reason !== "completed" ? "The agent stopped before it could finish the task." : null));
 
   return (
     <Panel
       id="agent-chat"
       title="AI Agent Chat"
-      subtitle="A real LLM agent routes its tool calls through TrustGate and explains each verdict in plain English."
+      subtitle="Choose a task to see how an agent handles the verdict."
       className={className}
-      actions={result ? <ModeBadge result={result} /> : <Badge tone="muted">ready</Badge>}
+      actions={result ? <ModeBadge result={result} /> : <Badge tone={busy ? "signal" : "muted"}>{busy ? "Running" : "Ready"}</Badge>}
     >
       <div className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
@@ -150,11 +134,10 @@ export default function AgentChatCard({
             <Button
               key={spec.scenario}
               variant="ghost"
-              busy={running === spec.scenario}
-              disabled={running !== null && running !== spec.scenario}
-              onClick={() => void run(spec.scenario)}
+              disabled={busy}
+              onClick={() => chat(spec.scenario)}
               title={spec.hint}
-              className="w-full flex-col items-start gap-0.5 rounded-xl border-ink-700/70 bg-ink-850/60 px-4 py-3 text-left hover:bg-ink-800"
+              className={`w-full flex-col items-start gap-1 rounded-xl px-4 py-3 text-left hover:bg-ink-800 ${busy && scenario === spec.scenario ? "border-signal" : "border-ink-700 bg-ink-850"}`}
             >
               <span className="flex items-center gap-2 text-[13px] font-medium text-ink-100">
                 <span
@@ -168,10 +151,11 @@ export default function AgentChatCard({
           ))}
         </div>
 
-        {error ? <ErrorBanner title="Agent run failed" message={error} /> : null}
+        {feedback}
+        {issue && <ErrorBanner message={issue} onRetry={() => chat(scenario)} />}
 
         <section aria-label="Live AI agent conversation" aria-live="polite" className="flex flex-col gap-3">
-          {result === null && running === null ? (
+          {!result && !feedback ? (
             <div className="rounded-xl border border-dashed border-ink-700 p-4">
               <div className="mb-3 text-[13px] text-ink-300">The agent's three steps</div>
               <ol className="space-y-1.5">
@@ -183,11 +167,6 @@ export default function AgentChatCard({
                   </li>
                 ))}
               </ol>
-            </div>
-          ) : null}
-          {result === null && running !== null ? (
-            <div className="flex items-center gap-2 py-4 text-xs text-ink-300">
-              <Spinner /> Agent is calling TrustGate tools...
             </div>
           ) : null}
           {result !== null ? (
