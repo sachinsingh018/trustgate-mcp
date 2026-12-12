@@ -21,7 +21,7 @@ function renderInline(text: string): ReactNode[] {
       );
     } else if (code !== undefined) {
       nodes.push(
-        <code key={start} className="rounded bg-ink-800 px-1 font-mono text-[11px] text-signal">
+        <code key={start} className="rounded bg-ink-800 px-1 font-mono text-xs text-signal">
           {code}
         </code>,
       );
@@ -60,7 +60,7 @@ export default function DirectionLogDrawer({ onClose }: { onClose: () => void })
       >
         <header className="flex items-center gap-3 border-b border-ink-700 px-5 py-4">
           <div className="min-w-0 flex-1">
-            <div className="text-[10px] uppercase tracking-[0.2em] text-ink-400">Human-gated build timeline</div>
+            <div className="text-xs uppercase tracking-[0.2em] text-ink-400">Human-gated build timeline</div>
             <h3
               id="direction-log-title"
               title={title}
@@ -73,7 +73,7 @@ export default function DirectionLogDrawer({ onClose }: { onClose: () => void })
             ref={closeRef}
             type="button"
             onClick={onClose}
-            className="tg-press shrink-0 rounded-md border border-ink-600 px-2.5 py-1 font-mono text-[11px] text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+            className="tg-press shrink-0 rounded-md border border-ink-edge px-2.5 py-1 font-mono text-xs text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
           >
             Close (Esc)
           </button>
@@ -120,15 +120,15 @@ function TimelineItem({ entry }: { entry: DirectionLogEntry }) {
 
   return (
     <li className="flex gap-4">
-      <span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-signal/50 bg-ink-900 font-mono text-[11px] font-semibold text-signal">
+      <span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-signal/50 bg-ink-900 font-mono text-xs font-semibold text-signal">
         {entry.index}
       </span>
       <div className="min-w-0 flex-1 space-y-2 rounded-lg border border-ink-700 bg-ink-850 p-3">
-        <span className="block font-mono text-[10px] text-ink-400">{entry.timestamp}</span>
+        <span className="block font-mono text-xs text-ink-400">{entry.timestamp}</span>
         <div className="break-words text-sm font-bold text-ink-100">{renderInline(entry.decision)}</div>
         <p className="break-words text-xs leading-5 text-ink-300">{renderInline(entry.why)}</p>
         <div className="space-y-1">
-          <div className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Outcome</div>
+          <div className="text-xs uppercase tracking-[0.16em] text-ink-400">Outcome</div>
           <p
             id={outcomeId}
             className={`break-words text-xs leading-5 text-ink-200 ${clamped && !expanded ? "line-clamp-3" : ""}`}
@@ -141,7 +141,7 @@ function TimelineItem({ entry }: { entry: DirectionLogEntry }) {
               aria-expanded={expanded}
               aria-controls={outcomeId}
               onClick={() => setExpanded((value) => !value)}
-              className="rounded-sm text-[10px] uppercase tracking-wider text-signal hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
+              className="rounded-sm text-xs uppercase tracking-wider text-signal hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
             >
               {expanded ? "Show less" : "Show more"}
             </button>

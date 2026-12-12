@@ -27,7 +27,7 @@ export default function LearnedPolicies({ ledgerTick, active }: LearnedPoliciesP
           Learned Human Policies
         </h2>
         {policies.data ? (
-          <span className="rounded-full bg-ink-800 px-2 py-0.5 font-mono text-[11px] text-ink-300">{list.length}</span>
+          <span className="rounded-full bg-ink-800 px-2 py-0.5 font-mono text-xs text-ink-300">{list.length}</span>
         ) : policies.error === null ? (
           <Spinner />
         ) : null}
@@ -76,16 +76,16 @@ function PolicyRow({ policy: p, now }: { policy: LearnedPolicy; now: number }) {
           <span className="px-1 text-ink-400">/</span>
           <span className="text-signal">{p.tool_name ?? "all tools"}</span>
         </span>
-        <time dateTime={p.created_at} title={p.created_at} className="ml-auto font-mono text-[11px] text-ink-400">
+        <time dateTime={p.created_at} title={p.created_at} className="ml-auto font-mono text-xs text-ink-400">
           {relativeTime(p.created_at, now)}
         </time>
       </div>
       <p className="mt-1 truncate text-xs text-ink-300" title={p.reason}>
         {p.reason}
       </p>
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-ink-400">
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-ink-400">
         <span className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[10px] uppercase tracking-wider text-ink-400">rules</span>
+          <span className="text-xs uppercase tracking-wider text-ink-400">rules</span>
           {ruleIds.length > 0 ? (
             ruleIds.map((r) => (
               <Badge key={r} tone="muted" mono>
@@ -100,7 +100,7 @@ function PolicyRow({ policy: p, now }: { policy: LearnedPolicy; now: number }) {
           by <span className="text-ink-300">{p.reviewer}</span>
         </span>
         <span className="flex items-center gap-1.5">
-          <span className="text-[10px] uppercase tracking-wider text-ink-400">receipt</span>
+          <span className="text-xs uppercase tracking-wider text-ink-400">receipt</span>
           <Hash value={p.receipt_id} head={10} tail={6} />
         </span>
       </div>

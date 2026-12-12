@@ -157,7 +157,7 @@ function Shell() {
                   {tab.label}
                   {tab.id === "oversight" && pendingCount !== null && pendingCount > 0 ? (
                     <span
-                      className="rounded-full bg-pause/15 px-2 py-0.5 font-mono text-[11px] text-pause"
+                      className="rounded-full bg-pause/15 px-2 py-0.5 font-mono text-xs text-pause"
                       aria-label={`${pendingCount} awaiting review`}
                     >
                       {pendingCount}

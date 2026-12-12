@@ -9,7 +9,7 @@ const REASON_MAX = 500;
 const EXTRA_SERVER_IDS: readonly string[] = ["evil-mcp"];
 const TOKEN_HINT = "Unlock Admin Auth in the header to use the kill switch.";
 const INPUT_CLASS =
-  "rounded-md border border-ink-600 bg-ink-950 px-2.5 py-1.5 text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal/60 focus-visible:outline-2 focus-visible:outline-signal";
+  "rounded-md border border-ink-edge bg-ink-950 px-2.5 py-1.5 text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal/60 focus-visible:outline-2 focus-visible:outline-signal";
 
 interface KillSwitchPanelProps {
   token: string;
@@ -115,7 +115,7 @@ function KillSwitchForm({ token, ledgerTick, onLedgerChange, active, busy, setBu
       <UnlockPrompt action="use the kill switch" />
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="flex flex-col gap-1 text-[11px] text-ink-300">
+        <label className="flex flex-col gap-1 text-xs text-ink-300">
           Known server
           <select
             value={options.includes(sid) ? sid : ""}
@@ -131,7 +131,7 @@ function KillSwitchForm({ token, ledgerTick, onLedgerChange, active, busy, setBu
             ))}
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-[11px] text-ink-300">
+        <label className="flex flex-col gap-1 text-xs text-ink-300">
           Server id
           <input
             type="text"
@@ -154,15 +154,15 @@ function KillSwitchForm({ token, ledgerTick, onLedgerChange, active, busy, setBu
         />
       ) : null}
       {sid.length > 0 && !serverValid ? (
-        <p className="text-[11px] text-threat">
+        <p className="text-xs text-threat">
           Server id must be 1 to 128 letters, digits, dots, underscores or hyphens.
         </p>
       ) : null}
 
-      <label className="flex flex-col gap-1 text-[11px] text-ink-300">
+      <label className="flex flex-col gap-1 text-xs text-ink-300">
         <span className="flex items-center gap-2">
           Reason (required)
-          <span className="ml-auto font-mono text-[10px] tabular-nums text-ink-400">
+          <span className="ml-auto font-mono text-xs tabular-nums text-ink-400">
             {reason.length}/{REASON_MAX}
           </span>
         </span>
@@ -186,7 +186,7 @@ function KillSwitchForm({ token, ledgerTick, onLedgerChange, active, busy, setBu
             <Button variant="ghost" disabled={busy} onClick={() => setArmed(false)}>
               Disarm
             </Button>
-            <span className="text-[11px] text-threat">Armed. The next click quarantines {sid} everywhere.</span>
+            <span className="text-xs text-threat">Armed. The next click quarantines {sid} everywhere.</span>
           </>
         ) : (
           <Button variant="threat" disabled={!ready} title={disabledTitle} onClick={() => { setError(null); setArmed(true); }}>
@@ -216,17 +216,17 @@ function QuarantineReceipt({ receipt, onDismiss }: { receipt: KillSwitchResponse
   return (
     <div role="status" className="flex flex-col gap-2 rounded-md border-2 border-threat/70 bg-threat/10 p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-threat">Server quarantined</span>
+        <span className="text-xs font-semibold uppercase tracking-[0.16em] text-threat">Server quarantined</span>
         <span className="font-mono text-xs text-ink-100">{receipt.server_id}</span>
         <button
           type="button"
           onClick={onDismiss}
-          className="tg-press ml-auto rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-400 hover:text-signal focus-visible:outline-2 focus-visible:outline-signal"
+          className="tg-press ml-auto rounded px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider text-ink-400 hover:text-signal focus-visible:outline-2 focus-visible:outline-signal"
         >
           dismiss
         </button>
       </div>
-      <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-1.5 text-[11px]">
+      <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-1.5 text-xs">
         <dt className="uppercase tracking-wider text-ink-400">Receipt</dt>
         <dd>
           <Hash value={receipt.receipt_id} head={12} tail={8} />

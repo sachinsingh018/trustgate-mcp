@@ -61,7 +61,7 @@ function StatRow({ label, value, hint, tone }: { label: string; value: ReactNode
     <div className="flex items-baseline justify-between gap-4 py-2">
       <div className="min-w-0">
         <div className="text-[13px] text-ink-100">{label}</div>
-        <div className="text-[11px] text-ink-400">{hint}</div>
+        <div className="text-xs text-ink-400">{hint}</div>
       </div>
       <div className={`shrink-0 font-mono text-sm font-semibold tabular-nums ${tone === "safe" ? "text-safe" : "text-ink-100"}`}>
         {value}
@@ -83,7 +83,7 @@ function HealthPopover({ health }: HealthProps) {
   const label = offline ? "API offline" : h === null ? "Connecting" : healthOk ? "API Live" : `API ${h.status}`;
   const pillTone = offline
     ? "border-threat/40 bg-threat/10 text-threat"
-    : "border-ink-600 bg-ink-850 text-ink-100 hover:border-ink-400";
+    : "border-ink-edge bg-ink-850 text-ink-100 hover:border-ink-400";
 
   const kev = h?.kev_count?.toLocaleString("en-US") ?? (h?.kev_loaded ? "Loaded" : "Unavailable");
   const evalPending = open && golden.loading && g === null;
@@ -106,7 +106,7 @@ function HealthPopover({ health }: HealthProps) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-ink-100">System Health &amp; Stats</h2>
         {h ? (
-          <span className="font-mono text-[11px] text-ink-400">
+          <span className="font-mono text-xs text-ink-400">
             {sandboxLabel(h.sandbox_backend)} · v{h.version}
           </span>
         ) : null}
@@ -172,7 +172,7 @@ function AuthPopover() {
 
   const pillTone = hasToken
     ? "border-safe/40 bg-safe/10 text-safe hover:border-safe/70"
-    : "border-ink-600 bg-ink-850 text-ink-100 hover:border-ink-400";
+    : "border-ink-edge bg-ink-850 text-ink-100 hover:border-ink-400";
 
   return (
     <Popover
@@ -224,14 +224,14 @@ function AuthPopover() {
               autoComplete="off"
               spellCheck={false}
               placeholder="TRUSTGATE_ADMIN_TOKEN"
-              className="min-w-0 flex-1 rounded-md border border-ink-600 bg-ink-950 px-2.5 py-1.5 font-mono text-xs text-ink-100 placeholder:text-ink-500 focus:border-signal focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-signal"
+              className="min-w-0 flex-1 rounded-md border border-ink-edge bg-ink-950 px-2.5 py-1.5 font-mono text-xs text-ink-100 placeholder:text-ink-500 focus:border-signal focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-signal"
             />
             <button
               type="button"
               onClick={() => setVisible((v) => !v)}
               aria-pressed={visible}
               aria-label={visible ? "Hide token" : "Show token"}
-              className="tg-press rounded-md border border-ink-600 bg-ink-800 px-2.5 text-[11px] text-ink-300 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+              className="tg-press rounded-md border border-ink-edge bg-ink-800 px-2.5 text-xs text-ink-300 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
             >
               {visible ? "Hide" : "Show"}
             </button>
@@ -247,12 +247,12 @@ function AuthPopover() {
             <button
               type="button"
               onClick={() => unlock(devToken)}
-              className="tg-press inline-flex min-h-8 items-center justify-center rounded-md border border-ink-600 bg-ink-850 px-3 text-xs text-ink-200 hover:border-ink-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+              className="tg-press inline-flex min-h-8 items-center justify-center rounded-md border border-ink-edge bg-ink-850 px-3 text-xs text-ink-200 hover:border-ink-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
             >
               Use local dev token
             </button>
           ) : local ? (
-            <p className="text-[11px] leading-4 text-ink-400">
+            <p className="text-xs leading-4 text-ink-400">
               Running locally? Paste <span className="font-mono text-ink-300">TRUSTGATE_ADMIN_TOKEN</span> from your{" "}
               <span className="font-mono text-ink-300">.env</span>.
             </p>
@@ -286,7 +286,7 @@ export default function HeroStrip({ health }: HealthProps) {
             onClick={() => setLogOpen(true)}
             aria-haspopup="dialog"
             title="Open DIRECTION_LOG: every human-gated decision behind this AI-built codebase"
-            className={`${PILL} border-ink-600 bg-ink-850 text-ink-100 hover:border-ink-400`}
+            className={`${PILL} border-ink-edge bg-ink-850 text-ink-100 hover:border-ink-400`}
           >
             100% AI-Built
           </button>

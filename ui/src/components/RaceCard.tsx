@@ -99,7 +99,7 @@ function TrackCard({ raw = false, track, backend }: { raw?: boolean; track?: Rac
               {track.raw_output != null && (
                 <details>
                   <summary className="font-medium text-ink-100">Inspect raw output</summary>
-                  <pre className="tg-scroll mt-2 max-h-48 overflow-auto rounded-lg bg-ink-950 p-3 text-[11px] leading-5">{JSON.stringify(track.raw_output, null, 2)}</pre>
+                  <pre className="tg-scroll mt-2 max-h-48 overflow-auto rounded-lg bg-ink-950 p-3 text-xs leading-5">{JSON.stringify(track.raw_output, null, 2)}</pre>
                 </details>
               )}
             </div>

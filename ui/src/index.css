@@ -11,6 +11,8 @@
   --color-ink-800: #141e2e;
   --color-ink-700: #24324a;
   --color-ink-600: #374b67;
+  /* Edge of interactive controls (inputs, buttons): 3.4:1 to 4.0:1 on every ink surface, WCAG 1.4.11. */
+  --color-ink-edge: #5b7190;
   --color-ink-500: #748aa8;
   --color-ink-400: #9aabc1;
   --color-ink-300: #a8b7cc;

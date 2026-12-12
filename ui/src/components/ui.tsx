@@ -70,7 +70,7 @@ export function Panel(props: {
 /** Small uppercase section label used inside panels. */
 export function SectionLabel({ children, id }: { children: ReactNode; id?: string }) {
   return (
-    <h3 id={id} className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-300">
+    <h3 id={id} className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-300">
       {children}
     </h3>
   );
@@ -80,7 +80,7 @@ export function Badge(props: { tone?: Tone; mono?: boolean; title?: string; chil
   return (
     <span
       title={props.title}
-      className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold leading-4 [overflow-wrap:anywhere] ${props.mono ? "font-mono" : ""} ${toneClasses(props.tone ?? "muted")}`}
+      className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold leading-4 [overflow-wrap:anywhere] ${props.mono ? "font-mono" : ""} ${toneClasses(props.tone ?? "muted")}`}
     >
       {props.children}
     </span>
@@ -111,7 +111,7 @@ type ButtonVariant = "primary" | "secondary" | "ghost" | "safe" | "threat" | "pa
 const BUTTON_CLASSES: Record<ButtonVariant, string> = {
   primary: "border-signal bg-signal text-ink-950 hover:bg-signal/85",
   secondary: "border-signal/40 bg-signal/10 text-signal hover:bg-signal/20",
-  ghost: "border-ink-600 bg-ink-800 text-ink-100 hover:border-ink-400",
+  ghost: "border-ink-edge bg-ink-800 text-ink-100 hover:border-ink-400",
   safe: "border-safe/50 bg-safe/15 text-safe hover:bg-safe/25",
   threat: "border-threat/50 bg-threat/15 text-threat hover:bg-threat/25",
   pause: "border-pause/50 bg-pause/15 text-pause hover:bg-pause/25",
@@ -175,7 +175,7 @@ export function Hash({ value, head = 10, tail = 6, className }: { value: string;
       onClick={copy}
       title={value}
       aria-live="polite"
-      className={`rounded-sm font-mono text-[11px] tabular-nums text-ink-300 hover:text-signal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${className ?? ""}`}
+      className={`rounded-sm font-mono text-xs tabular-nums text-ink-300 hover:text-signal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${className ?? ""}`}
     >
       {feedback || short}
     </button>
@@ -215,7 +215,7 @@ export function Stat(props: { label: string; value: ReactNode; tone?: Tone; hint
     <div className="flex min-w-0 flex-col">
       <span className="text-[12px] text-ink-400">{props.label}</span>
       <span className={`font-mono text-lg font-semibold leading-6 tabular-nums ${valueTone[props.tone ?? "muted"]}`}>{props.value}</span>
-      {props.hint ? <span className="truncate text-[10px] text-ink-400">{props.hint}</span> : null}
+      {props.hint ? <span className="truncate text-xs text-ink-400">{props.hint}</span> : null}
     </div>
   );
 }
@@ -257,7 +257,7 @@ export function SegmentedControl<T extends string>({
     <div
       role="radiogroup"
       aria-label={label}
-      className={`inline-flex max-w-full flex-wrap gap-1 self-start rounded-xl border border-ink-700 bg-ink-950/70 p-1 ${className ?? ""}`}
+      className={`inline-flex max-w-full flex-wrap gap-1 self-start rounded-xl border border-ink-edge bg-ink-950/70 p-1 ${className ?? ""}`}
     >
       {options.map((option, idx) => {
         const checked = option.value === value;

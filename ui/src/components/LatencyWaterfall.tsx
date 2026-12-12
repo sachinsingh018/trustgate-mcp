@@ -70,7 +70,7 @@ export default function LatencyWaterfall({ timings, className }: { timings: Stag
               style={{ width: `${width}%` }}
             >
               {width >= 12 ? (
-                <span className="truncate px-1.5 font-mono text-[10px] font-semibold tabular-nums text-ink-950">
+                <span className="truncate px-1.5 font-mono text-xs font-semibold tabular-nums text-ink-950">
                   {segment.value.toFixed(2)}
                 </span>
               ) : null}
@@ -78,7 +78,7 @@ export default function LatencyWaterfall({ timings, className }: { timings: Stag
           );
         })}
       </div>
-      <ul className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] text-ink-300 sm:grid-cols-3">
+      <ul className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs text-ink-300 sm:grid-cols-3">
         {segments.map((segment) => {
           const share = scale > 0 ? Math.round((segment.value / scale) * 100) : 0;
           const active = hoveredKey === segment.key;
@@ -94,7 +94,7 @@ export default function LatencyWaterfall({ timings, className }: { timings: Stag
               <span className={`inline-block h-2 w-2 shrink-0 rounded-sm ${segment.color}`} aria-hidden />
               <span className="truncate">{segment.label}</span>
               <span className="ml-auto font-mono tabular-nums text-ink-100">{segment.value.toFixed(2)} ms</span>
-              <span className="font-mono text-[10px] tabular-nums text-ink-400">{share}%</span>
+              <span className="font-mono text-xs tabular-nums text-ink-400">{share}%</span>
             </li>
           );
         })}

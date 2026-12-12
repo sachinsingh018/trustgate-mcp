@@ -98,16 +98,16 @@ function CandidateCard({ rank, candidate, showDetails }: { rank: number; candida
       className={`flex flex-col gap-3 rounded-xl border bg-ink-850/50 p-4 ${blocked ? "border-threat/40" : "border-ink-700/60"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-[11px] text-ink-400">#{rank}</span>
+        <span className="font-mono text-xs text-ink-400">#{rank}</span>
         <span className="text-sm font-semibold text-ink-100">{candidate.name}</span>
-        <span className="font-mono text-[11px] text-signal">{candidate.handle}</span>
+        <span className="font-mono text-xs text-signal">{candidate.handle}</span>
         <Badge>{candidate.status}</Badge>
         {blocked ? (
           <Badge tone="threat" mono>
             BLOCKED
           </Badge>
         ) : null}
-        <span className="ml-auto truncate font-mono text-[11px] text-ink-400">
+        <span className="ml-auto truncate font-mono text-xs text-ink-400">
           {endpointHost(candidate.endpoint_url)}
         </span>
       </div>
@@ -222,7 +222,7 @@ export default function SmartRouter({ className, active }: { className?: string;
           {data.candidates.length} live {data.candidates.length === 1 ? "server" : "servers"} for{" "}
           <span className="text-ink-100">{data.query}</span>, safest and fastest first.
           {showDetails ? (
-            <span className="ml-2 font-mono text-[11px]">
+            <span className="ml-2 font-mono text-xs">
               limit {RESOLVE_LIMIT} · require_live · risk_budget {RISK_BUDGET}
             </span>
           ) : null}
@@ -270,7 +270,7 @@ export default function SmartRouter({ className, active }: { className?: string;
             aria-controls="routing-evidence"
             onClick={() => setShowDetails((v) => !v)}
             className={`tg-press inline-flex items-center gap-3 rounded-lg border px-3 py-2 text-[13px] font-semibold ${
-              showDetails ? "border-signal/50 bg-signal/10 text-signal" : "border-ink-600 text-ink-300 hover:text-ink-100"
+              showDetails ? "border-signal/50 bg-signal/10 text-signal" : "border-ink-edge text-ink-300 hover:text-ink-100"
             }`}
           >
             Ablation &amp; Math Details
@@ -295,7 +295,7 @@ export default function SmartRouter({ className, active }: { className?: string;
                 onChange={(event) => setDraft(event.target.value)}
                 placeholder="describe the capability you need"
                 spellCheck={false}
-                className="min-w-0 flex-1 rounded-md border border-ink-600 bg-ink-950 px-3 py-1.5 font-mono text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal focus-visible:outline-2 focus-visible:outline-signal"
+                className="min-w-0 flex-1 rounded-md border border-ink-edge bg-ink-950 px-3 py-1.5 font-mono text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal focus-visible:outline-2 focus-visible:outline-signal"
               />
               <Button variant="primary" busy={loading && query.need === draft.trim()} disabled={!draft.trim()} onClick={() => runQuery(draft)}>
                 Resolve

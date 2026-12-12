@@ -63,7 +63,7 @@ export default function ReceiptDrawer({ receiptId, onClose, execution }: Receipt
       >
         <header className="flex items-center gap-3 border-b border-ink-700 px-5 py-4">
           <div className="min-w-0">
-            <div className="text-[10px] uppercase tracking-[0.2em] text-ink-400">Signed verdict receipt</div>
+            <div className="text-xs uppercase tracking-[0.2em] text-ink-400">Signed verdict receipt</div>
             <h3 id="receipt-drawer-title" className="truncate text-sm font-semibold uppercase tracking-[0.14em] text-ink-100">
               Ed25519 Receipt
             </h3>
@@ -72,7 +72,7 @@ export default function ReceiptDrawer({ receiptId, onClose, execution }: Receipt
             ref={closeRef}
             type="button"
             onClick={onClose}
-            className="tg-press ml-auto shrink-0 rounded-md border border-ink-600 px-2.5 py-1 font-mono text-[11px] text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+            className="tg-press ml-auto shrink-0 rounded-md border border-ink-edge px-2.5 py-1 font-mono text-xs text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
           >
             Close (Esc)
           </button>
@@ -180,7 +180,7 @@ function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
   return (
     <section aria-label="Client-side WebCrypto verification" className="space-y-3 rounded-lg border border-ink-700 bg-ink-850 p-4">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">
+        <span className="text-xs uppercase tracking-[0.16em] text-ink-400">
           Client-Side WebCrypto 1-Byte Tamper Test
         </span>
         <button
@@ -195,24 +195,24 @@ function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
       <div key={headline} className={`tg-state-flip rounded-lg border p-4 ${toneClasses(tone)}`} role="status" aria-live="polite">
         <div className="flex items-center justify-between gap-2">
           <div className="font-mono text-2xl font-black tracking-tight">{headline}</div>
-          <span className="rounded border border-current/30 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider">
+          <span className="rounded border border-current/30 px-2 py-0.5 font-mono text-xs uppercase tracking-wider">
             {engine}
           </span>
         </div>
         {site ? (
-          <div className="mt-1.5 font-mono text-[11px] text-ink-200">
+          <div className="mt-1.5 font-mono text-xs text-ink-200">
             byte {site.index}: signed <span className="text-safe">{site.from}</span>, checked{" "}
             <span className="text-threat">{site.to}</span>
           </div>
         ) : (
-          <div className="mt-1 text-[11px] text-ink-300">
+          <div className="mt-1 text-xs text-ink-300">
             {result === null ? "Checking the canonical bytes." : result.valid ? "Canonical v1 bytes match the Ed25519 signature." : "The signature could not be verified. Do not trust this receipt."}
           </div>
         )}
       </div>
       <div>
-        <div className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-ink-400">Canonical v1 JSON (checked bytes)</div>
-        <pre className="tg-scroll max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-300">
+        <div className="mb-1.5 text-xs uppercase tracking-[0.16em] text-ink-400">Canonical v1 JSON (checked bytes)</div>
+        <pre className="tg-scroll max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-xs leading-5 text-ink-300">
           {site ? (
             <>
               {site.text.slice(0, site.index)}
@@ -224,12 +224,12 @@ function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
           )}
         </pre>
         {site ? (
-          <p className="mt-2 font-mono text-[11px] text-ink-300">
+          <p className="mt-2 font-mono text-xs text-ink-300">
             byte {site.index}: <span className="text-safe">{site.from}</span> signed, <span className="text-threat">{site.to}</span> checked
           </p>
         ) : null}
       </div>
-      <p className="text-[11px] leading-4 text-ink-400">
+      <p className="text-xs leading-4 text-ink-400">
         The signature covers the original bytes. Flipping one hex digit of outputHash locally must therefore fail the check.
       </p>
     </section>
@@ -264,11 +264,11 @@ function PythonVerify({ receipt }: { receipt: ReceiptRecord }) {
   return (
     <section aria-label="Offline Python verification" className="space-y-2">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Verify offline in Python</span>
+        <span className="text-xs uppercase tracking-[0.16em] text-ink-400">Verify offline in Python</span>
         <span
           role="status"
           aria-live="polite"
-          className={`min-h-4 text-[11px] ${copy === "failed" ? "text-pause" : "text-safe"}`}
+          className={`min-h-4 text-xs ${copy === "failed" ? "text-pause" : "text-safe"}`}
         >
           {copy === "copied" ? "Copied to clipboard" : copy === "failed" ? "Clipboard unavailable. Select the command below to copy." : ""}
         </span>
@@ -276,7 +276,7 @@ function PythonVerify({ receipt }: { receipt: ReceiptRecord }) {
           Copy command
         </Button>
       </div>
-      <pre className="tg-scroll overflow-x-auto whitespace-pre rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-300">
+      <pre className="tg-scroll overflow-x-auto whitespace-pre rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-xs leading-5 text-ink-300">
         {command}
       </pre>
     </section>
@@ -286,7 +286,7 @@ function PythonVerify({ receipt }: { receipt: ReceiptRecord }) {
 function Section({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="space-y-2">
-      <div className="text-[10px] uppercase tracking-[0.16em] text-ink-400">{label}</div>
+      <div className="text-xs uppercase tracking-[0.16em] text-ink-400">{label}</div>
       {children}
     </div>
   );
@@ -308,7 +308,7 @@ function VerdictTile({
   const tone: Tone = ok ? "safe" : badTone;
   return (
     <div className={`rounded-lg border p-4 ${toneClasses(tone)}`}>
-      <div className="text-[10px] uppercase tracking-[0.16em] text-ink-400">{label}</div>
+      <div className="text-xs uppercase tracking-[0.16em] text-ink-400">{label}</div>
       <div className="mt-1 font-mono text-lg font-bold">{ok ? okText : badText}</div>
     </div>
   );
@@ -317,7 +317,7 @@ function VerdictTile({
 function Field({ label, value, mono = true }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="min-w-0">
-      <div className="text-[10px] uppercase tracking-[0.16em] text-ink-400">{label}</div>
+      <div className="text-xs uppercase tracking-[0.16em] text-ink-400">{label}</div>
       <div className={`mt-1 break-all text-xs text-ink-100 ${mono ? "font-mono" : ""}`}>{value}</div>
     </div>
   );

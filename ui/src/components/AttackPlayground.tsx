@@ -168,7 +168,7 @@ export default function AttackPlayground({
                         {info.label}
                       </span>
                     </span>
-                    <span className="mt-0.5 block pl-3.5 text-[11px] leading-4 text-ink-400">{info.blurb}</span>
+                    <span className="mt-0.5 block pl-3.5 text-xs leading-4 text-ink-400">{info.blurb}</span>
                   </button>
                 );
               })}
@@ -196,7 +196,7 @@ export default function AttackPlayground({
             >
               Run all 6
             </Button>
-            <span className="ml-auto font-mono text-[11px] text-ink-400">
+            <span className="ml-auto font-mono text-xs text-ink-400">
               evil-mcp / fetch_record / {active}
             </span>
           </div>
@@ -294,7 +294,7 @@ function Verdict({
               <li key={`${i}-${finding.rule_id}`} className="flex flex-col gap-1">
                 <span className="flex flex-wrap items-center gap-2">
                   <FindingBadge finding={finding} />
-                  <span className="text-[11px] text-ink-400">
+                  <span className="text-xs text-ink-400">
                     {finding.severity} · {finding.source}
                   </span>
                 </span>
@@ -317,12 +317,12 @@ function Verdict({
         <Button variant="ghost" onClick={() => setShowOutput((v) => !v)} className="border-transparent bg-transparent">
           {showOutput ? "Hide" : "Show"} raw output
         </Button>
-        <span className="ml-auto flex items-center gap-1.5 text-[11px] text-ink-400">
+        <span className="ml-auto flex items-center gap-1.5 text-xs text-ink-400">
           audit <Hash value={r.audit_hash} head={8} tail={6} />
         </span>
       </div>
       {showOutput ? (
-        <pre className="tg-scroll max-h-56 overflow-auto rounded-lg border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-300">
+        <pre className="tg-scroll max-h-56 overflow-auto rounded-lg border border-ink-700 bg-ink-950 p-3 font-mono text-xs leading-5 text-ink-300">
           {r.output == null ? "(no output)" : JSON.stringify(r.output, null, 2)}
         </pre>
       ) : null}
@@ -352,7 +352,7 @@ function Scoreboard({ rows, busy }: { rows: SweepRow[]; busy: boolean }) {
               <span className="flex min-w-0 items-center gap-2">
                 <Badge tone={DECISION_TONE[row.response.decision]}>{DECISION_LABEL[row.response.decision]}</Badge>
                 {checkerHeld(row.response) ? (
-                  <span className="truncate text-[11px] text-ink-400">LLM checker gave no verdict, held (fail closed)</span>
+                  <span className="truncate text-xs text-ink-400">LLM checker gave no verdict, held (fail closed)</span>
                 ) : null}
               </span>
             ) : row === running ? (
@@ -362,7 +362,7 @@ function Scoreboard({ rows, busy }: { rows: SweepRow[]; busy: boolean }) {
             ) : (
               <span className="text-ink-400">{busy ? "Queued" : "Not run"}</span>
             )}
-            <span className="ml-auto font-mono text-[11px] tabular-nums text-ink-400">
+            <span className="ml-auto font-mono text-xs tabular-nums text-ink-400">
               {row.elapsedMs !== undefined ? `${row.elapsedMs} ms` : ""}
             </span>
           </li>

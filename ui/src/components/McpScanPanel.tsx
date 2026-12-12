@@ -229,14 +229,14 @@ export default function McpScanPanel({ className }: { className?: string }) {
             <button
               type="button"
               onClick={() => loadSample(RISKY_SAMPLE)}
-              className="tg-press rounded-full border border-ink-600 px-3 py-1 text-xs text-ink-200 hover:border-ink-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+              className="tg-press rounded-full border border-ink-edge px-3 py-1 text-xs text-ink-200 hover:border-ink-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
             >
               Risky dev setup
             </button>
             <button
               type="button"
               onClick={() => loadSample(HARDENED_SAMPLE)}
-              className="tg-press rounded-full border border-ink-600 px-3 py-1 text-xs text-ink-200 hover:border-ink-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+              className="tg-press rounded-full border border-ink-edge px-3 py-1 text-xs text-ink-200 hover:border-ink-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
             >
               Hardened setup
             </button>
@@ -245,7 +245,7 @@ export default function McpScanPanel({ className }: { className?: string }) {
             <label htmlFor={textareaId} className="text-[13px] font-medium text-ink-200">
               mcp.json
             </label>
-            <span className={`font-mono text-[10px] ${atCap ? "text-threat" : "text-ink-400"}`}>
+            <span className={`font-mono text-xs ${atCap ? "text-threat" : "text-ink-400"}`}>
               {bytes.toLocaleString("en-US")} / {MAX_CONFIG_BYTES.toLocaleString("en-US")} bytes
             </span>
           </div>
@@ -257,10 +257,10 @@ export default function McpScanPanel({ className }: { className?: string }) {
             spellCheck={false}
             autoComplete="off"
             placeholder='{"mcpServers": {"name": {"command": "npx", "args": ["-y", "pkg@1.2.3"]}}}'
-            className="tg-scroll min-h-80 w-full resize-y rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-100 placeholder:text-ink-400 focus:border-signal focus-visible:outline-2 focus-visible:outline-signal"
+            className="tg-scroll min-h-80 w-full resize-y rounded-md border border-ink-edge bg-ink-950 p-3 font-mono text-xs leading-5 text-ink-100 placeholder:text-ink-400 focus:border-signal focus-visible:outline-2 focus-visible:outline-signal"
           />
           <div className="flex items-center justify-between gap-3">
-            <p className="text-[11px] leading-4 text-ink-400">Ctrl/Cmd+Enter scans. Pasted text is never logged.</p>
+            <p className="text-xs leading-4 text-ink-400">Ctrl/Cmd+Enter scans. Pasted text is never logged.</p>
             <Button
               variant="primary"
               busy={scanning}
@@ -347,7 +347,7 @@ function ScanResults({
         <div className="flex min-w-0 items-center gap-4">
           <GradeBadge grade={result.overall_grade} large />
           <div className="flex min-w-0 flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Overall grade</span>
+            <span className="text-xs uppercase tracking-[0.16em] text-ink-400">Overall grade</span>
             <span className="flex flex-wrap items-center gap-1.5 text-xs text-ink-300">
               <span className="font-mono text-ink-100">{result.server_count}</span> servers, format
               <Badge tone="muted" mono>
@@ -360,7 +360,7 @@ function ScanResults({
           <Button variant="primary" onClick={onCopy}>
             Copy TrustGate-Wrapped Config
           </Button>
-          <span role="status" aria-live="polite" className={`min-h-4 text-right text-[11px] ${note?.className ?? ""}`}>
+          <span role="status" aria-live="polite" className={`min-h-4 text-right text-xs ${note?.className ?? ""}`}>
             {note?.text ?? ""}
           </span>
         </div>
@@ -384,7 +384,7 @@ function ScanResults({
               <col className="w-[82px]" />
               <col className="w-[76px]" />
             </colgroup>
-            <thead className="bg-ink-850 text-[10px] uppercase tracking-[0.14em] text-ink-400">
+            <thead className="bg-ink-850 text-xs uppercase tracking-[0.14em] text-ink-400">
               <tr>
                 <th scope="col" className="px-3 py-2 font-medium">Server</th>
                 <th scope="col" className="px-3 py-2 font-medium">Package</th>
@@ -413,10 +413,10 @@ function ScanResults({
         open={previewOpen}
         onToggle={(event) => onPreviewToggle(event.currentTarget.open)}
       >
-        <summary className="cursor-pointer rounded-lg px-3 py-2 text-[10px] uppercase tracking-[0.16em] text-ink-300 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal">
+        <summary className="cursor-pointer rounded-lg px-3 py-2 text-xs uppercase tracking-[0.16em] text-ink-300 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal">
           TrustGate-wrapped config preview
         </summary>
-        <pre className="tg-scroll max-h-80 overflow-auto border-t border-ink-700 p-3 font-mono text-[11px] leading-5 text-ink-200">
+        <pre className="tg-scroll max-h-80 overflow-auto border-t border-ink-700 p-3 font-mono text-xs leading-5 text-ink-200">
           {wrappedText}
         </pre>
       </details>
@@ -460,7 +460,7 @@ function ServerRows({
         </td>
         <td className="px-3 py-2">
           <div className="flex min-w-0 max-w-[11rem] flex-col items-start gap-1">
-            <span className="block max-w-full truncate font-mono text-[11px] text-ink-200" title={packageLabel}>
+            <span className="block max-w-full truncate font-mono text-xs text-ink-200" title={packageLabel}>
               {packageLabel}
             </span>
             {server.package ? (
@@ -493,7 +493,7 @@ function ServerRows({
             aria-controls={detailId}
             aria-label={`${open ? "Hide" : "Show"} details for ${server.name}`}
             onClick={onToggle}
-            className="tg-press rounded-md border border-ink-600 bg-ink-800 px-2 py-0.5 text-[10px] uppercase tracking-wider text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
+            className="tg-press rounded-md border border-ink-edge bg-ink-800 px-2 py-0.5 text-xs uppercase tracking-wider text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
           >
             {open ? "Hide" : "Show"}
           </button>
@@ -552,7 +552,7 @@ function ServerRows({
 function DetailBlock({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0 space-y-2 text-xs">
-      <div className="text-[10px] uppercase tracking-[0.16em] text-ink-400">{label}</div>
+      <div className="text-xs uppercase tracking-[0.16em] text-ink-400">{label}</div>
       {children}
     </div>
   );

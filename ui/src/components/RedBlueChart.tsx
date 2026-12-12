@@ -13,7 +13,7 @@ const COLORS = {
   tooltipBg: "#0b111c",
 } as const;
 
-const AXIS_TICK = { fill: COLORS.axis, fontSize: 11 } as const;
+const AXIS_TICK = { fill: COLORS.axis, fontSize: 12 } as const;
 const TOOLTIP_STYLE = { background: COLORS.tooltipBg, border: `1px solid ${COLORS.grid}` } as const;
 
 const PHASE_ORDER: Record<EvalHistorySnapshot["phase"], number> = { before: 0, after: 1 };
@@ -95,7 +95,7 @@ function SnapshotTooltip({ active, label, rows }: { active?: boolean; label?: st
   if (!row) return null;
   const s = row.snap;
   return (
-    <div className="max-w-60 rounded-lg px-3 py-2 font-mono text-[11px] leading-5 text-ink-100 shadow-xl" style={TOOLTIP_STYLE}>
+    <div className="max-w-60 rounded-lg px-3 py-2 font-mono text-xs leading-5 text-ink-100 shadow-xl" style={TOOLTIP_STYLE}>
       <div className="mb-1 font-semibold">{row.label}</div>
       <div>
         <span className="text-ink-400">total_cases</span> {s.total_cases}
@@ -145,8 +145,8 @@ function EvalResultCard({ report, source }: { report: EvalReport; source: string
         <Badge tone={invariantOk ? "safe" : "threat"} mono>
           {invariantOk ? "PASS invariant" : "FAIL invariant"}
         </Badge>
-        <span className="text-[11px] text-ink-400">{source}</span>
-        <span className="ml-auto flex items-center gap-2 text-[11px] text-ink-400">
+        <span className="text-xs text-ink-400">{source}</span>
+        <span className="ml-auto flex items-center gap-2 text-xs text-ink-400">
           run_id <Hash value={report.run_id} head={8} tail={4} />
         </span>
       </div>
@@ -166,7 +166,7 @@ function EvalResultCard({ report, source }: { report: EvalReport; source: string
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">failing cases: {failing.length}</span>
+        <span className="text-xs uppercase tracking-[0.16em] text-ink-400">failing cases: {failing.length}</span>
         {failing.length > 0 ? (
           <div className="tg-scroll flex max-h-24 flex-wrap gap-1 overflow-y-auto">
             {failing.map((id) => (
@@ -176,7 +176,7 @@ function EvalResultCard({ report, source }: { report: EvalReport; source: string
             ))}
           </div>
         ) : (
-          <span className="text-[11px] text-safe">no failing cases</span>
+          <span className="text-xs text-safe">no failing cases</span>
         )}
       </div>
     </div>
@@ -261,7 +261,7 @@ export default function RedBlueChart({
             busy={history.loading}
           />
         ) : null}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-ink-300">
             <span className="inline-flex items-center gap-1.5">
               <span className="inline-block h-0.5 w-3 bg-threat" aria-hidden />
@@ -398,11 +398,11 @@ export default function RedBlueChart({
             >
               {running ? "Running eval" : "Run Live 120-Case Eval"}
             </Button>
-            {running ? <span className="font-mono text-[11px] tabular-nums text-ink-300">elapsed {seconds}s</span> : null}
+            {running ? <span className="font-mono text-xs tabular-nums text-ink-300">elapsed {seconds}s</span> : null}
             <UnlockPrompt action="run the eval" />
           </div>
           {running ? (
-            <p className="text-[11px] leading-5 text-ink-400">
+            <p className="text-xs leading-5 text-ink-400">
               Each case calls the live gateway, so a full run can take a while. Results appear here when it finishes.
             </p>
           ) : null}

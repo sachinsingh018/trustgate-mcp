@@ -235,7 +235,7 @@ function OverridePanel({ c, risk, typed, busy, disabled, onTypedChange, onConfir
           </li>
         ))}
       </ul>
-      <label className="flex flex-col gap-1.5 text-[11px] text-ink-300">
+      <label className="flex flex-col gap-1.5 text-xs text-ink-300">
         <span>
           Type <span className="font-mono text-ink-100">{c.tool_name}</span> to confirm the override
         </span>
@@ -251,7 +251,7 @@ function OverridePanel({ c, risk, typed, busy, disabled, onTypedChange, onConfir
           onKeyDown={(e) => {
             if (e.key === "Escape") onCancel();
           }}
-          className="rounded-md border border-ink-600 bg-ink-950 px-3 py-2 font-mono text-sm text-ink-100 focus:border-signal"
+          className="rounded-md border border-ink-edge bg-ink-950 px-3 py-2 font-mono text-sm text-ink-100 focus:border-signal"
         />
       </label>
       <div className="flex flex-wrap items-center gap-2">
@@ -457,14 +457,14 @@ function QueueSection({ token, ledgerTick, onLedgerChange, pending, active }: Qu
               aria-label="Queue pages"
               className="flex flex-wrap items-center justify-between gap-2 border-t border-ink-700/60 pt-3"
             >
-              <span className="text-[11px] tabular-nums text-ink-400">
+              <span className="text-xs tabular-nums text-ink-400">
                 Showing {current * PAGE_SIZE + 1} to {current * PAGE_SIZE + pageCases.length} of {cases.length}
               </span>
               <div className="flex items-center gap-2">
                 <Button variant="ghost" disabled={current === 0} onClick={() => goToPage(current - 1)}>
                   Previous
                 </Button>
-                <span className="w-14 text-center font-mono text-[11px] tabular-nums text-ink-300">
+                <span className="w-14 text-center font-mono text-xs tabular-nums text-ink-300">
                   {current + 1} / {pageCount}
                 </span>
                 <Button variant="ghost" disabled={current >= pageCount - 1} onClick={() => goToPage(current + 1)}>
@@ -540,7 +540,7 @@ function CaseCard({
         <Badge tone={SEVERITY_TONE[risk]} title="case risk: highest severity among its findings">
           {risk} risk
         </Badge>
-        <time dateTime={c.created_at} title={c.created_at} className="ml-auto text-[11px] text-ink-400">
+        <time dateTime={c.created_at} title={c.created_at} className="ml-auto text-xs text-ink-400">
           {relativeTime(c.created_at, now)}
         </time>
       </div>
@@ -558,7 +558,7 @@ function CaseCard({
       ) : null}
 
       {c.decided_at || c.reviewer_note ? (
-        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-ink-400">
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-400">
           <span className="flex items-center gap-1">
             case <Hash value={c.case_id} head={8} tail={4} />
           </span>
@@ -581,9 +581,9 @@ function CaseCard({
               placeholder="Reviewer note (optional)"
               aria-label="Reviewer note"
               onChange={(e) => onNoteChange(e.target.value)}
-              className="min-w-0 flex-1 rounded-md border border-ink-600 bg-ink-950 px-2.5 py-1.5 text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal/60 focus-visible:outline-2 focus-visible:outline-signal"
+              className="min-w-0 flex-1 rounded-md border border-ink-edge bg-ink-950 px-2.5 py-1.5 text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal/60 focus-visible:outline-2 focus-visible:outline-signal"
             />
-            <label className="inline-flex shrink-0 cursor-pointer select-none items-center gap-2 text-[11px] text-ink-300">
+            <label className="inline-flex shrink-0 cursor-pointer select-none items-center gap-2 text-xs text-ink-300">
               <input
                 type="checkbox"
                 role="switch"
@@ -591,7 +591,7 @@ function CaseCard({
                 checked={appendGolden}
                 onChange={(e) => onGoldenChange(e.target.checked)}
               />
-              <span className="relative inline-flex h-4 w-7 shrink-0 rounded-full border border-ink-600 bg-ink-800 transition-colors after:absolute after:left-0.5 after:top-1/2 after:size-3 after:-translate-y-1/2 after:rounded-full after:bg-ink-400 after:transition-transform after:content-[''] peer-checked:border-signal/60 peer-checked:bg-signal/25 peer-checked:after:translate-x-3 peer-checked:after:bg-signal peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-signal" />
+              <span className="relative inline-flex h-4 w-7 shrink-0 rounded-full border border-ink-edge bg-ink-800 transition-colors after:absolute after:left-0.5 after:top-1/2 after:size-3 after:-translate-y-1/2 after:rounded-full after:bg-ink-400 after:transition-transform after:content-[''] peer-checked:border-signal/60 peer-checked:bg-signal/25 peer-checked:after:translate-x-3 peer-checked:after:bg-signal peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-signal" />
               Append to Golden Set
             </label>
           </div>
@@ -622,7 +622,7 @@ function CaseCard({
             >
               Reject
             </Button>
-            <span className="ml-auto font-mono text-[10px] tabular-nums text-ink-400">
+            <span className="ml-auto font-mono text-xs tabular-nums text-ink-400">
               {note.length}/{NOTE_MAX}
             </span>
           </div>
@@ -756,7 +756,7 @@ function VerifyResult({ result }: { result: AuditVerifyResponse & { checkedAt: s
       className={`flex flex-wrap items-center gap-3 rounded-md border px-3 py-2 font-mono text-xs font-semibold tracking-wide ${toneClasses(result.valid ? "safe" : "threat")}`}
     >
       <span>{label}</span>
-      <span className="ml-auto text-[10px] font-normal text-ink-400">
+      <span className="ml-auto text-xs font-normal text-ink-400">
         checked {formatTimestamp(result.checkedAt)}
       </span>
     </div>
@@ -776,8 +776,8 @@ function AuditRow({ entry: e, broken, open, onToggle }: AuditRowProps) {
       className={`rounded-lg border px-3 py-2.5 ${broken ? "border-threat/60 bg-threat/5" : "border-ink-700/60 bg-ink-850/40"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-[11px] text-ink-100">#{e.seq}</span>
-        <time dateTime={e.timestamp} title={e.timestamp} className="font-mono text-[11px] text-ink-400">
+        <span className="font-mono text-xs text-ink-100">#{e.seq}</span>
+        <time dateTime={e.timestamp} title={e.timestamp} className="font-mono text-xs text-ink-400">
           {formatTimestamp(e.timestamp)}
         </time>
         <Badge tone={eventTone(e.event_type)} mono>
@@ -792,7 +792,7 @@ function AuditRow({ entry: e, broken, open, onToggle }: AuditRowProps) {
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="tg-press ml-auto rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-400 hover:text-signal focus-visible:outline-2 focus-visible:outline-signal"
+          className="tg-press ml-auto rounded px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider text-ink-400 hover:text-signal focus-visible:outline-2 focus-visible:outline-signal"
         >
           {open ? "hide payload" : "payload"}
         </button>
@@ -805,7 +805,7 @@ function AuditRow({ entry: e, broken, open, onToggle }: AuditRowProps) {
       </div>
 
       {open ? (
-        <pre className="tg-scroll mt-2 max-h-48 overflow-auto rounded border border-ink-700 bg-ink-950 p-2 font-mono text-[11px] leading-4 text-ink-300">
+        <pre className="tg-scroll mt-2 max-h-48 overflow-auto rounded border border-ink-700 bg-ink-950 p-2 font-mono text-xs leading-4 text-ink-300">
           {prettyPayload(e.payload_json)}
         </pre>
       ) : null}
@@ -816,7 +816,7 @@ function AuditRow({ entry: e, broken, open, onToggle }: AuditRowProps) {
 function ChainField({ label, value }: { label: string; value: string }) {
   return (
     <span className="flex items-center gap-1.5">
-      <span className="text-[10px] uppercase tracking-wider text-ink-400">{label}</span>
+      <span className="text-xs uppercase tracking-wider text-ink-400">{label}</span>
       <Hash value={value} head={8} tail={6} />
     </span>
   );

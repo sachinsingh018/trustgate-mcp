@@ -27,7 +27,7 @@ export default function VaultTracePanel({ trace, className }: { trace: VaultTrac
         <div className="break-all rounded border border-signal/30 bg-signal/5 px-2 py-1 font-mono text-xs text-signal">
           {trace.tool_visible_handle}
         </div>
-        <p className="mt-2 text-[11px] leading-4 text-ink-400">
+        <p className="mt-2 text-xs leading-4 text-ink-400">
           Opaque handle only. Host proxy injects credentials.
         </p>
       </Column>
@@ -35,7 +35,7 @@ export default function VaultTracePanel({ trace, className }: { trace: VaultTrac
         <Badge tone={origin.tone} mono>
           {origin.label}
         </Badge>
-        <div className="mt-2 break-all font-mono text-[11px] text-ink-300">target: {trace.target_origin ?? "none"}</div>
+        <div className="mt-2 break-all font-mono text-xs text-ink-300">target: {trace.target_origin ?? "none"}</div>
       </Column>
       <Column step="03" title="Canary Scan" accent={leaked === 0 ? "safe" : "threat"}>
         {leaked === 0 ? (
@@ -74,7 +74,7 @@ function Column({
   return (
     <div className={`min-w-0 rounded-lg border border-ink-700 border-t-2 bg-ink-850 p-3 ${TOP_ACCENT[accent]}`}>
       <div className="mb-2 flex items-center gap-1.5">
-        <span className="font-mono text-[10px] text-ink-400">{step}</span>
+        <span className="font-mono text-xs text-ink-400">{step}</span>
         <span className="text-[13px] font-medium text-ink-200">{title}</span>
       </div>
       {children}

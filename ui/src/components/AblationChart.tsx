@@ -21,13 +21,13 @@ const EMERALD = "var(--color-safe)";
 const CRIMSON = "var(--color-threat)";
 const AMBER = "var(--color-pause)";
 const SKY = "var(--color-signal)";
-const AXIS_TICK = { fill: "#8596b0", fontSize: 11 };
+const AXIS_TICK = { fill: "#8596b0", fontSize: 12 };
 const GRID_STROKE = "#1e2a3d";
 const TOOLTIP_STYLE: CSSProperties = {
   backgroundColor: "#0b111c",
   border: "1px solid #1e2a3d",
   borderRadius: 6,
-  fontSize: 11,
+  fontSize: 12,
 };
 const TOOLTIP_ITEM_STYLE: CSSProperties = { color: "#e2eaf4" };
 const TOOLTIP_LABEL_STYLE: CSSProperties = { color: "#a8b7cc" };
@@ -186,7 +186,7 @@ function AblationBody({
               <div className="font-mono text-lg font-semibold leading-6 tabular-nums" style={{ color }}>
                 {final === null ? "n/a" : final.toFixed(2)}
               </div>
-              <div className="text-[11px] text-ink-400">Final overshoot</div>
+              <div className="text-xs text-ink-400">Final overshoot</div>
             </li>
           );
         })}
@@ -208,7 +208,7 @@ function AblationBody({
       ) : null}
 
       <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between gap-2 text-[11px] text-ink-400">
+        <div className="flex items-center justify-between gap-2 text-xs text-ink-400">
           <span>Cumulative overshoot</span>
           <span className="font-mono">rounds 1 to {data.rounds}</span>
         </div>
@@ -256,7 +256,7 @@ function AblationBody({
       {showDetails ? (
         <div role="region" aria-label="Ablation and math details" className="flex flex-col gap-4 border-t border-ink-700 pt-4">
           <div className="flex flex-col gap-1">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-ink-300">
+            <div className="flex items-center justify-between gap-2 text-xs text-ink-300">
               <span>Lagrange multiplier μ, rectified (no cancellation)</span>
               <span className="font-mono text-ink-400">
                 max {data.mu_trajectory.length === 0 ? "n/a" : muMax.toFixed(3)}
@@ -283,13 +283,13 @@ function AblationBody({
           </div>
 
           <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-ink-400">
+            <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-ink-400">
               <span>rounds {data.rounds}</span>
               <span>seed {data.seed}</span>
               <span>risk budget {data.risk_budget}</span>
               <span>n_arms {data.n_arms}</span>
             </div>
-            <ul className="flex flex-col gap-1 font-mono text-[11px] text-ink-400">
+            <ul className="flex flex-col gap-1 font-mono text-xs text-ink-400">
               {data.policies.map((policy) => (
                 <li key={policy.name}>
                   <span style={{ color: policyColor(policy.name) }}>{policy.name}</span> violation_ratio{" "}
@@ -297,7 +297,7 @@ function AblationBody({
                 </li>
               ))}
             </ul>
-            <p className="text-[11px] leading-5 text-ink-300">{HONESTY_NOTE}</p>
+            <p className="text-xs leading-5 text-ink-300">{HONESTY_NOTE}</p>
           </div>
         </div>
       ) : null}
