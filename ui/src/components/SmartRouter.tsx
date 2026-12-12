@@ -1,0 +1,276 @@
+// Panel 03: live Wellknown discovery resolved through the Cancellation-Free SquareCB router.
+import { useState, type FormEvent, type ReactNode } from "react";
+import { api, ApiError, errorMessage, type CandidateServer, type ThreatFinding } from "../api";
+import { Badge, Button, Empty, ErrorBanner, FindingBadge, Panel, Spinner, pct, usePoll, type Tone } from "./ui";
+import AblationChart from "./AblationChart";
+
+const PRESETS = ["SEC filings", "sanctions screening", "weather alerts", "browser automation"] as const;
+const DEFAULT_NEED = "SEC filings";
+const RESOLVE_LIMIT = 5;
+const RISK_BUDGET = 0.25;
+const PAPER_URL = "https://arxiv.org/abs/2611.21880v2";
+
+interface ThreatFeed {
+  label: string;
+  pattern: RegExp;
+}
+
+const THREAT_FEEDS: readonly ThreatFeed[] = [
+  { label: "OSV", pattern: /osv/i },
+  { label: "CISA KEV", pattern: /kev|cisa/i },
+  { label: "Shodan", pattern: /shodan/i },
+];
+
+/** Counts findings per threat feed (matched on source or rule id); findings no feed claims are returned as `other`. */
+function summarizeThreats(findings: ThreatFinding[]) {
+  const feeds = THREAT_FEEDS.map((feed) => ({ label: feed.label, count: 0 }));
+  const other: ThreatFinding[] = [];
+  for (const finding of findings) {
+    const text = `${finding.source} ${finding.rule_id}`;
+    const index = THREAT_FEEDS.findIndex((feed) => feed.pattern.test(text));
+    if (index === -1) other.push(finding);
+    else feeds[index].count += 1;
+  }
+  return { feeds, other };
+}
+
+function endpointHost(url: string | null | undefined): string {
+  if (!url) return "no endpoint";
+  try {
+    return new URL(url).host;
+  } catch {
+    return "unparseable endpoint";
+  }
+}
+
+function trustTone(score: number): Tone {
+  if (score >= 0.7) return "safe";
+  if (score >= 0.4) return "pause";
+  return "threat";
+}
+
+const BAR_CLASS: Record<Tone, string> = {
+  safe: "bg-safe",
+  pause: "bg-pause",
+  threat: "bg-threat",
+  signal: "bg-signal",
+  muted: "bg-ink-400",
+};
+
+function Meter({ label, value, text, tone }: { label: string; value: number | null; text: string; tone: Tone }) {
+  const width = value === null ? 0 : Math.max(0, Math.min(1, value)) * 100;
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex items-baseline justify-between gap-2 text-[10px] uppercase tracking-[0.16em] text-ink-400">
+        <span>{label}</span>
+        <span className="font-mono text-xs normal-case tracking-normal text-ink-100">{text}</span>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink-700">
+        <div className={`h-full rounded-full ${BAR_CLASS[tone]}`} style={{ width: `${width}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function Figure({ label, text }: { label: string; text: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">{label}</span>
+      <span className="font-mono text-xs text-ink-100">{text}</span>
+    </div>
+  );
+}
+
+function CandidateCard({ rank, candidate }: { rank: number; candidate: CandidateServer }) {
+  const threats = summarizeThreats(candidate.findings);
+  const blocked = candidate.blocked === true;
+  const routing = candidate.routing_probability ?? null;
+  return (
+    <li
+      className={`flex flex-col gap-3 rounded-lg border bg-ink-850 p-3 ${blocked ? "border-threat/40" : "border-ink-700"}`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-[11px] text-ink-400">#{rank}</span>
+        <span className="text-sm font-semibold text-ink-100">{candidate.name}</span>
+        <span className="font-mono text-[11px] text-signal">{candidate.handle}</span>
+        <Badge>{candidate.status}</Badge>
+        {blocked ? (
+          <Badge tone="threat" mono>
+            BLOCKED
+          </Badge>
+        ) : null}
+        <span className="ml-auto truncate font-mono text-[11px] text-ink-400">
+          {endpointHost(candidate.endpoint_url)}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Meter
+          label="trust"
+          value={candidate.trust_score}
+          text={candidate.trust_score.toFixed(2)}
+          tone={trustTone(candidate.trust_score)}
+        />
+        <Meter
+          label="routing"
+          value={routing}
+          text={routing === null ? "n/a" : pct(routing)}
+          tone="signal"
+        />
+        <Figure
+          label="active mu"
+          text={candidate.active_mu == null ? "n/a" : candidate.active_mu.toFixed(3)}
+        />
+        <Figure
+          label="predicted cost"
+          text={candidate.predicted_cost == null ? "n/a" : candidate.predicted_cost.toFixed(3)}
+        />
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        {threats.feeds.map((feed) =>
+          feed.count > 0 ? (
+            <Badge key={feed.label} tone="threat" mono>
+              {feed.label} {feed.count}
+            </Badge>
+          ) : (
+            <Badge key={feed.label} tone="safe">
+              {feed.label} clear
+            </Badge>
+          ),
+        )}
+        {threats.other.map((finding, i) => (
+          <FindingBadge key={`${finding.source}:${finding.rule_id}:${i}`} finding={finding} />
+        ))}
+      </div>
+    </li>
+  );
+}
+
+export default function SmartRouter({ className }: { className?: string }) {
+  const [draft, setDraft] = useState(DEFAULT_NEED);
+  const [query, setQuery] = useState<{ need: string }>({ need: DEFAULT_NEED });
+
+  // usePoll aborts the in-flight request whenever `query` changes, so a newer submit cancels the previous one.
+  const { data, error, loading } = usePoll(
+    (signal) =>
+      api.resolve(
+        { need: query.need, limit: RESOLVE_LIMIT, require_live: true, risk_budget: RISK_BUDGET },
+        signal,
+      ),
+    null,
+    [query],
+  );
+
+  const runQuery = (need: string) => {
+    const trimmed = need.trim();
+    if (trimmed === "") return;
+    setDraft(trimmed);
+    setQuery({ need: trimmed });
+  };
+
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    runQuery(draft);
+  };
+
+  const failClosed = error instanceof ApiError && error.status === 503;
+
+  let results: ReactNode;
+  if (failClosed) {
+    results = (
+      <div role="alert" className="flex flex-col gap-1 rounded-md border border-threat/60 bg-threat/10 px-3 py-2.5">
+        <span className="text-xs font-bold uppercase tracking-[0.18em] text-threat">FAIL-CLOSED</span>
+        <span className="text-xs text-threat">
+          Live discovery unavailable (503). TrustGate fails closed: no candidate is routed.
+        </span>
+      </div>
+    );
+  } else if (error) {
+    results = <ErrorBanner title="Resolve failed" message={errorMessage(error)} />;
+  } else if (!data) {
+    results = (
+      <div className="flex items-center gap-2 text-xs text-ink-400">
+        <Spinner /> resolving live candidates
+      </div>
+    );
+  } else if (data.candidates.length === 0) {
+    results = <Empty>No live candidates survived the hard blocks (fail closed).</Empty>;
+  } else {
+    results = (
+      <div className={`flex flex-col gap-3 transition-opacity ${loading ? "opacity-60" : ""}`}>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-400">
+          <span>query</span>
+          <span className="font-mono text-ink-100">{data.query}</span>
+          <span className="font-mono">
+            limit {RESOLVE_LIMIT} · require_live · risk_budget {RISK_BUDGET}
+          </span>
+        </div>
+        <ol className="flex flex-col gap-3">
+          {data.candidates.map((candidate, i) => (
+            <CandidateCard key={candidate.id} rank={i + 1} candidate={candidate} />
+          ))}
+        </ol>
+      </div>
+    );
+  }
+
+  return (
+    <Panel
+      index="03"
+      title="Wellknown + SquareCB Smart Router"
+      kicker={
+        <>
+          <a
+            href={PAPER_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="font-mono text-signal hover:underline"
+          >
+            arXiv:2611.21880v2
+          </a>{" "}
+          (Cancellation-Free Constrained SquareCB)
+        </>
+      }
+      actions={loading ? <Spinner /> : null}
+      className={className}
+    >
+      <div className="flex flex-col gap-5">
+        <form onSubmit={onSubmit} className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <label htmlFor="smart-router-need" className="sr-only">
+              Capability need
+            </label>
+            <input
+              id="smart-router-need"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder="describe the capability you need"
+              spellCheck={false}
+              className="min-w-0 flex-1 rounded-md border border-ink-600 bg-ink-950 px-3 py-1.5 font-mono text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal focus:outline-none"
+            />
+            <Button variant="primary" disabled={draft.trim() === ""} onClick={() => runQuery(draft)}>
+              Resolve
+            </Button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {PRESETS.map((preset) => (
+              <Button
+                key={preset}
+                variant={query.need === preset ? "primary" : "ghost"}
+                className="px-2 py-1 font-mono"
+                onClick={() => runQuery(preset)}
+              >
+                {preset}
+              </Button>
+            ))}
+          </div>
+        </form>
+
+        {results}
+
+        <AblationChart />
+      </div>
+    </Panel>
+  );
+}

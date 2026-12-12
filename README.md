@@ -32,3 +32,22 @@ python -m evals.runner --dataset evals/golden_cases.json   # must print false_cl
 Set `TRUSTGATE_OFFLINE=1` for bundled discovery data. In online mode, a missing or failed Wellknown response returns HTTP 503, not fixture candidates. Remote tool calls pause rather than bypass `SandboxRunner`; discovery does not execute the returned servers.
 
 For a local smoke check, select a mode using the admin-protected `/api/v1/evil-mcp/mode` endpoint, then POST `{"server_id":"evil-mcp","tool_name":"fetch_record","arguments":{"id":"42"}}` to `/api/v1/execute`. `clean` allows the result; the other five modes withhold it and return their firewall findings.
+
+## Control Tower UI
+The Mission Control UI lives in `ui/` (React 19, Vite, TypeScript, Tailwind v4, Recharts). Every panel reads live from the API.
+
+Production build, served by FastAPI at `/`:
+```bash
+cd ui && npm install && npm run build     # writes ui/dist
+cd .. && uvicorn api.main:app --port 8000 # open http://127.0.0.1:8000/
+```
+If `ui/dist/index.html` is absent, `/` returns 404 and the API still runs.
+
+Development with hot reload:
+```bash
+uvicorn api.main:app --host 127.0.0.1 --port 8000   # terminal 1
+cd ui && npm run dev                                 # terminal 2, serves http://localhost:5173
+```
+The API allows CORS from `http://localhost:5173` and `http://127.0.0.1:5173` only. In dev builds the UI calls `http://127.0.0.1:8000` by default.
+
+Admin token: admin-only actions (mode switch, queue decisions, eval runs) need `TRUSTGATE_ADMIN_TOKEN`. Enter it in the UI's token field; the browser keeps it in `sessionStorage` only, and production bundles start with the field blank. For local dev convenience you may set `VITE_DEMO_ADMIN_TOKEN` in `ui/.env.local`; the UI reads it only in dev builds, so production builds never include it. Do not commit `ui/.env.local`.

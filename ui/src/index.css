@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+/* Mission Control palette: slate ink base, three status signals. */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-ink-950: #060a12;
+  --color-ink-900: #0b111c;
+  --color-ink-850: #0f1724;
+  --color-ink-800: #141e2e;
+  --color-ink-700: #1e2a3d;
+  --color-ink-600: #2a3a52;
+  --color-ink-400: #6b7c96;
+  --color-ink-300: #93a3ba;
+  --color-ink-100: #dbe4f0;
+
+  --color-safe: #10b981;
+  --color-safe-dim: #064e3b;
+  --color-pause: #f59e0b;
+  --color-pause-dim: #4a3206;
+  --color-threat: #ef4444;
+  --color-threat-dim: #4c1010;
+  --color-signal: #38bdf8;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 500px at 15% -10%, rgb(16 185 129 / 0.07), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgb(56 189 248 / 0.06), transparent 60%),
+    var(--color-ink-950);
+  color: var(--color-ink-100);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Faint scanline grid behind panels. */
+.tg-grid {
+  background-image:
+    linear-gradient(rgb(147 163 186 / 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(147 163 186 / 0.04) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.tg-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-ink-600) transparent;
+}
+
+@keyframes tg-pulse-ring {
+  0% { box-shadow: 0 0 0 0 currentColor; }
+  100% { box-shadow: 0 0 0 10px transparent; }
+}
+
+.tg-live-dot {
+  animation: tg-pulse-ring 1.6s ease-out infinite;
+}
+
+@keyframes tg-verdict-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+.tg-verdict-in {
+  animation: tg-verdict-in 220ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tg-live-dot,
+  .tg-verdict-in {
+    animation: none;
+  }
+}

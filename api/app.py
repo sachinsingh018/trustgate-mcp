@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api.auth import require_admin
@@ -40,6 +43,8 @@ if TYPE_CHECKING:
     from core.gateway import TrustGate
 
 MAX_BODY_BYTES = 256 * 1024
+UI_DIST_DEFAULT = Path(__file__).resolve().parent.parent / "ui" / "dist"
+CORS_ALLOW_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 
 class QueueListResponse(StrictModel):
@@ -119,15 +124,26 @@ class BodySizeLimitMiddleware:
         async def replay_receive() -> Message:
             nonlocal replayed
             if replayed:
-                return {"type": "http.request", "body": b"", "more_body": False}
+                # Body already delivered: defer to the real channel so streaming responses
+                # (FileResponse disconnect listeners) block until http.disconnect instead of spinning.
+                return await receive()
             replayed = True
             return {"type": "http.request", "body": payload, "more_body": False}
 
         await self.app(scope, replay_receive, send)
 
 
-def create_app(gateway: TrustGate | None = None) -> FastAPI:
-    """Build the API app around `gateway` (constructing the default when omitted)."""
+def _mount_root_file(app: FastAPI, path: Path) -> None:
+    @app.get("/" + path.name, include_in_schema=False)
+    def serve_root_file() -> FileResponse:
+        return FileResponse(path)
+
+
+def create_app(gateway: TrustGate | None = None, *, ui_dist: Path | None = None) -> FastAPI:
+    """Build the API app around `gateway` (constructing the default when omitted).
+
+    `ui_dist` is the built Control Tower bundle; when it holds an `index.html`, `/` serves it.
+    """
     owns_gateway = gateway is None
     if gateway is None:
         load_host_environment()
@@ -147,6 +163,14 @@ def create_app(gateway: TrustGate | None = None) -> FastAPI:
     app.state.gateway = gateway
     app.state.rate_limiter = SlidingWindowLimiter()
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)
+    # Added last so CORS is the outermost layer: preflights skip the body limit and 413 replies carry CORS headers.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ALLOW_ORIGINS,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+        allow_credentials=False,
+    )
 
     @app.exception_handler(Exception)
     async def _internal_error(_request: Request, _exc: Exception) -> JSONResponse:
@@ -261,5 +285,21 @@ def create_app(gateway: TrustGate | None = None) -> FastAPI:
     @app.get("/api/v1/optimizer/ablation", response_model=AblationResponse)
     def optimizer_ablation() -> AblationResponse:
         return gateway.optimizer_ablation()
+
+    # Registered last: explicit routes only (no catch-all), so API paths can never be shadowed.
+    dist = UI_DIST_DEFAULT if ui_dist is None else ui_dist
+    index_path = dist / "index.html"
+    if index_path.is_file():
+
+        @app.get("/", include_in_schema=False)
+        def serve_index() -> FileResponse:
+            return FileResponse(index_path)
+
+        assets_dir = dist / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=assets_dir), name="ui-assets")
+        for entry in sorted(dist.iterdir()):
+            if entry.is_file() and entry.name != "index.html":
+                _mount_root_file(app, entry)
 
     return app

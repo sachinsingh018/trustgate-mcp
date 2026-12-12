@@ -1,0 +1,324 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { api, ApiError, errorMessage } from "../api";
+import type { EvalHistorySnapshot, EvalReport } from "../api";
+import { Badge, Button, Empty, ErrorBanner, Hash, Panel, Spinner, Stat, pct, usePoll } from "./ui";
+
+const COLORS = {
+  crimson: "#ef4444",
+  emerald: "#10b981",
+  sky: "#38bdf8",
+  axis: "#6b7c96",
+  grid: "#1e2a3d",
+  tooltipBg: "#0b111c",
+} as const;
+
+const AXIS_TICK = { fill: COLORS.axis, fontSize: 10 } as const;
+const TOOLTIP_STYLE = { background: COLORS.tooltipBg, border: `1px solid ${COLORS.grid}` } as const;
+
+const PHASE_ORDER: Record<EvalHistorySnapshot["phase"], number> = { before: 0, after: 1 };
+
+interface ChartRow {
+  label: string;
+  bypass: number;
+  precision: number;
+  recall: number;
+  snap: EvalHistorySnapshot;
+}
+
+interface RoundSummary {
+  round: number;
+  before: EvalHistorySnapshot;
+  after: EvalHistorySnapshot;
+  /** Golden cases added since the previous snapshot in the sawtooth. */
+  addedCases: number;
+}
+
+/** Sorts snapshots into the sawtooth order (round, then before/after) and derives one summary per round. */
+function buildSeries(raw: EvalHistorySnapshot[]): { rows: ChartRow[]; rounds: RoundSummary[] } {
+  const ordered = [...raw].sort((a, b) => a.round - b.round || PHASE_ORDER[a.phase] - PHASE_ORDER[b.phase]);
+  const rows: ChartRow[] = ordered.map((snap) => ({
+    label: `R${snap.round} ${snap.phase}`,
+    bypass: snap.false_clearance_rate * 100,
+    precision: snap.benign_precision * 100,
+    recall: snap.adversarial_recall * 100,
+    snap,
+  }));
+  const rounds: RoundSummary[] = Array.from(new Set(ordered.map((s) => s.round))).map((round) => {
+    const inRound = ordered.filter((s) => s.round === round);
+    const before = inRound.find((s) => s.phase === "before") ?? inRound[0];
+    const after = inRound.find((s) => s.phase === "after") ?? before;
+    const idx = ordered.indexOf(before);
+    const prevTotal = idx > 0 ? ordered[idx - 1].total_cases : before.total_cases;
+    return { round, before, after, addedCases: after.total_cases - prevTotal };
+  });
+  return { rows, rounds };
+}
+
+/** Maps a 404 to null so "no data yet" is a normal state rather than an error. */
+function notFoundAsNull<T>(promise: Promise<T>): Promise<T | null> {
+  return promise.catch((err: unknown) => {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  });
+}
+
+function Loading({ label }: { label: string }) {
+  return (
+    <div className="flex items-center justify-center gap-2 py-6 text-xs text-ink-400">
+      <Spinner />
+      {label}
+    </div>
+  );
+}
+
+function SnapshotTooltip({ active, label, rows }: { active?: boolean; label?: string | number; rows: ChartRow[] }) {
+  const row = active ? rows.find((r) => r.label === label) : undefined;
+  if (!row) return null;
+  const s = row.snap;
+  return (
+    <div className="rounded-md px-3 py-2 font-mono text-[11px] leading-5 text-ink-100 shadow-xl" style={TOOLTIP_STYLE}>
+      <div className="mb-1 font-semibold">{row.label}</div>
+      <div>
+        <span className="text-ink-400">total_cases</span> {s.total_cases}
+      </div>
+      <div>
+        <span className="text-ink-400">bypasses_caught</span> {s.bypasses_caught}/{s.bypasses_total}
+      </div>
+      <div>
+        <span className="text-ink-400">new_rules_added</span> {s.new_rules_added}
+      </div>
+      <div>
+        <span className="text-ink-400">failing_case_ids</span> {s.failing_case_ids?.length ?? 0}
+      </div>
+      <div className="mt-1 border-t border-ink-700 pt-1 text-ink-300">
+        bypass {pct(s.false_clearance_rate)} | precision {pct(s.benign_precision)} | recall {pct(s.adversarial_recall)}
+      </div>
+    </div>
+  );
+}
+
+function RoundCard({ summary }: { summary: RoundSummary }) {
+  const { round, before, after, addedCases } = summary;
+  const closed = after.false_clearance_rate === 0;
+  return (
+    <div
+      className={`rounded-md border px-3 py-2 text-xs leading-5 text-ink-200 ${
+        closed ? "border-safe/40 bg-safe/5" : "border-threat/40 bg-threat/5"
+      }`}
+    >
+      <span className="font-mono font-semibold text-ink-100">Round {round}:</span>{" "}
+      <span className={`font-mono ${closed ? "text-safe" : "text-threat"}`}>
+        {`${pct(before.false_clearance_rate)} -> ${pct(after.false_clearance_rate)}`}
+      </span>{" "}
+      bypass, <span className="font-mono">{`+${addedCases}`}</span> golden cases (
+      <span className="font-mono">{after.total_cases}</span> total),{" "}
+      <span className="font-mono">{after.new_rules_added}</span> rules added
+    </div>
+  );
+}
+
+function EvalResultCard({ report, source }: { report: EvalReport; source: string }) {
+  const invariantOk = report.passed_invariant && report.false_clearance_rate === 0;
+  const failing = report.failing_case_ids ?? [];
+  return (
+    <div className="tg-verdict-in flex flex-col gap-3 rounded-lg border border-ink-700 bg-ink-850 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={invariantOk ? "safe" : "threat"} mono>
+          {invariantOk ? "PASS invariant" : "FAIL invariant"}
+        </Badge>
+        <span className="text-[11px] text-ink-400">{source}</span>
+        <span className="ml-auto flex items-center gap-2 text-[11px] text-ink-400">
+          run_id <Hash value={report.run_id} head={8} tail={4} />
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <Stat
+          label="total cases"
+          value={report.total_cases}
+          hint={`${report.benign_count} benign / ${report.adversarial_count} adversarial`}
+        />
+        <Stat label="policy F1" value={pct(report.policy_f1)} />
+        <Stat label="benign precision" value={pct(report.benign_precision)} tone="safe" />
+        <Stat label="adversarial recall" value={pct(report.adversarial_recall)} tone="signal" />
+        <Stat
+          label="false clearance"
+          value={pct(report.false_clearance_rate)}
+          tone={report.false_clearance_rate === 0 ? "safe" : "threat"}
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">failing cases: {failing.length}</span>
+        {failing.length > 0 ? (
+          <div className="tg-scroll flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+            {failing.map((id) => (
+              <Badge key={id} tone="threat" mono>
+                {id}
+              </Badge>
+            ))}
+          </div>
+        ) : (
+          <span className="text-[11px] text-safe">no failing cases</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function RedBlueChart({
+  token,
+  onLedgerChange,
+  className,
+}: {
+  token: string;
+  onLedgerChange: () => void;
+  className?: string;
+}) {
+  const history = usePoll((signal) => notFoundAsNull(api.evalHistory(signal)), null);
+  const latest = usePoll((signal) => notFoundAsNull(api.latestEval(signal)), null);
+  const series = useMemo(() => buildSeries(history.data?.snapshots ?? []), [history.data]);
+
+  const [liveRun, setLiveRun] = useState<EvalReport | null>(null);
+  const [running, setRunning] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [runError, setRunError] = useState<string | null>(null);
+  const startedAt = useRef(0);
+
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => setElapsedMs(performance.now() - startedAt.current), 100);
+    return () => window.clearInterval(id);
+  }, [running]);
+
+  const canRun = token.trim() !== "";
+
+  const startRun = async () => {
+    startedAt.current = performance.now();
+    setElapsedMs(0);
+    setRunError(null);
+    setRunning(true);
+    try {
+      const report = await api.runEvals(token);
+      setLiveRun(report);
+      onLedgerChange();
+    } catch (err) {
+      setRunError(errorMessage(err));
+    } finally {
+      setElapsedMs(performance.now() - startedAt.current);
+      setRunning(false);
+    }
+  };
+
+  let historyBody: ReactNode;
+  if (history.error) {
+    historyBody = <ErrorBanner title="eval history" message={errorMessage(history.error)} />;
+  } else if (history.loading && history.data === null) {
+    historyBody = <Loading label="Loading eval history" />;
+  } else if (series.rows.length === 0) {
+    historyBody = <Empty>No eval history yet</Empty>;
+  } else {
+    historyBody = (
+      <div className="flex flex-col gap-3">
+        <ResponsiveContainer width="100%" height={240}>
+          <LineChart data={series.rows} margin={{ top: 12, right: 16, bottom: 4, left: 0 }}>
+            <CartesianGrid stroke={COLORS.grid} strokeDasharray="3 3" vertical={false} />
+            <XAxis dataKey="label" interval={0} tick={AXIS_TICK} stroke={COLORS.grid} tickLine={false} />
+            <YAxis
+              domain={[0, 100]}
+              tickFormatter={(v: number) => `${v}%`}
+              tick={AXIS_TICK}
+              stroke={COLORS.grid}
+              width={44}
+            />
+            <Tooltip
+              content={(p) => <SnapshotTooltip active={p.active} label={p.label} rows={series.rows} />}
+              cursor={{ stroke: COLORS.grid }}
+            />
+            <Legend wrapperStyle={{ fontSize: 11, color: COLORS.axis }} />
+            <ReferenceLine
+              y={0}
+              stroke={COLORS.emerald}
+              strokeDasharray="2 4"
+              label={{ value: "invariant: 0% false clearance", position: "insideTopLeft", fill: COLORS.emerald, fontSize: 10 }}
+            />
+            <Line
+              dataKey="bypass"
+              name="Bypass rate (false clearance)"
+              type="linear"
+              stroke={COLORS.crimson}
+              strokeWidth={2}
+              dot={{ r: 3, fill: COLORS.crimson, strokeWidth: 0 }}
+            />
+            <Line
+              dataKey="precision"
+              name="Benign precision"
+              type="linear"
+              stroke={COLORS.emerald}
+              strokeWidth={2}
+              dot={{ r: 3, fill: COLORS.emerald, strokeWidth: 0 }}
+            />
+            <Line
+              dataKey="recall"
+              name="Adversarial recall"
+              type="linear"
+              stroke={COLORS.sky}
+              strokeWidth={1.5}
+              strokeDasharray="5 4"
+              dot={{ r: 2.5, fill: COLORS.sky, strokeWidth: 0 }}
+            />
+          </LineChart>
+        </ResponsiveContainer>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {series.rounds.map((summary) => (
+            <RoundCard key={summary.round} summary={summary} />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  let resultBody: ReactNode;
+  const shown = liveRun ?? latest.data;
+  if (shown) {
+    resultBody = <EvalResultCard report={shown} source={liveRun ? "live run" : "last recorded run"} />;
+  } else if (latest.error) {
+    resultBody = <ErrorBanner title="last eval run" message={errorMessage(latest.error)} />;
+  } else if (latest.loading) {
+    resultBody = <Loading label="Loading last eval run" />;
+  } else {
+    resultBody = <Empty>No eval run yet. Run the live suite below.</Empty>;
+  }
+
+  const seconds = (elapsedMs / 1000).toFixed(1);
+
+  return (
+    <Panel index="04" title="Red Team vs Blue Team" kicker="self-improvement loop" className={className}>
+      <div className="flex flex-col gap-4">
+        <p className="text-xs leading-5 text-ink-400">
+          Each round: the red team probes for bypasses, the blue team adds rules, then the suite re-runs.
+        </p>
+        {historyBody}
+
+        <div className="flex flex-col gap-3 border-t border-ink-700 pt-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              variant="primary"
+              busy={running}
+              disabled={!canRun}
+              onClick={() => void startRun()}
+              title={canRun ? "Run the 120-case eval against the live gateway" : "Set the admin token in the telemetry strip first"}
+            >
+              {running ? "Running" : "Run Live 120-Case Eval"}
+            </Button>
+            {running ? <span className="font-mono text-[11px] text-ink-400">elapsed {seconds}s</span> : null}
+            {!canRun ? (
+              <span className="text-[11px] text-pause">Admin token required: set it in the telemetry strip.</span>
+            ) : null}
+          </div>
+          {runError ? <ErrorBanner title="eval run failed" message={runError} /> : null}
+          {resultBody}
+        </div>
+      </div>
+    </Panel>
+  );
+}

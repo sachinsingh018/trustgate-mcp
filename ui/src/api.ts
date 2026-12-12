@@ -1,0 +1,312 @@
+// Typed client for the TrustGate FastAPI control tower (mirrors openapi.yaml).
+// No mocks: every call hits the live backend. Admin token lives in sessionStorage only.
+
+export type Severity = "low" | "medium" | "high" | "critical";
+export type Decision = "allow" | "block" | "pause_for_review";
+export type EvilMode =
+  | "clean"
+  | "rug_pull"
+  | "prompt_injection"
+  | "canary_exfil"
+  | "shadow_tool"
+  | "ssrf_metadata";
+export const EVIL_MODES: readonly EvilMode[] = [
+  "clean",
+  "rug_pull",
+  "prompt_injection",
+  "canary_exfil",
+  "shadow_tool",
+  "ssrf_metadata",
+];
+export type QueueStatus = "pending" | "approved" | "rejected";
+
+export interface HealthResponse {
+  status: string;
+  sandbox_backend: string;
+  kev_loaded: boolean;
+  kev_count?: number | null;
+  version: string;
+}
+
+export interface ThreatFinding {
+  rule_id: string;
+  severity: Severity;
+  source: string;
+  message: string;
+}
+
+export interface ResolveRequest {
+  need: string;
+  limit?: number;
+  require_live?: boolean;
+  risk_budget?: number;
+  require_claim_verified?: boolean;
+}
+
+export interface CandidateServer {
+  id: string;
+  handle: string;
+  name: string;
+  status: string;
+  endpoint_url?: string | null;
+  trust_score: number;
+  blocked?: boolean;
+  routing_probability?: number | null;
+  active_mu?: number | null;
+  predicted_cost?: number | null;
+  risk_budget?: number | null;
+  findings: ThreatFinding[];
+}
+
+export interface ResolveResponse {
+  query: string;
+  candidates: CandidateServer[];
+}
+
+export interface ExecuteRequest {
+  server_id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  session_id?: string;
+  inject_secret_name?: string | null;
+}
+
+export interface ExecuteResponse {
+  decision: Decision;
+  case_id?: string | null;
+  receipt_id?: string | null;
+  sandbox_backend: string;
+  output?: Record<string, unknown> | unknown[] | string | null;
+  findings: ThreatFinding[];
+  audit_hash: string;
+}
+
+export interface QueueCase {
+  case_id: string;
+  server_id: string;
+  tool_name: string;
+  status: QueueStatus;
+  reason: string;
+  findings: ThreatFinding[];
+  created_at: string;
+  decided_at?: string | null;
+  reviewer_note?: string | null;
+}
+
+export interface QueueDecisionRequest {
+  action: "approve" | "reject";
+  append_to_golden?: boolean;
+  note?: string;
+}
+
+export interface EvilMcpModeState {
+  mode: EvilMode;
+}
+
+export interface ReceiptRecord {
+  receipt_id: string;
+  input_hash: string;
+  output_hash: string;
+  outcome: string;
+  signature_b64: string;
+  public_key_b64: string;
+  wellknown_receipt_id?: string | null;
+  rekor_verified?: boolean;
+  created_at: string;
+}
+
+export interface ReceiptVerifyResponse {
+  receipt_id: string;
+  signature_valid: boolean;
+  rekor_verified: boolean;
+  details?: string | null;
+}
+
+export interface AuditEntry {
+  seq: number;
+  timestamp: string;
+  event_type: string;
+  payload_json: string;
+  prev_hash: string;
+  entry_hash: string;
+}
+
+export interface AuditVerifyResponse {
+  valid: boolean;
+  total_entries: number;
+  broken_seq: number | null;
+}
+
+export interface EvalReport {
+  run_id: string;
+  total_cases: number;
+  benign_count: number;
+  adversarial_count: number;
+  policy_f1: number;
+  benign_precision: number;
+  adversarial_recall: number;
+  false_clearance_rate: number;
+  passed_invariant: boolean;
+  failing_case_ids?: string[];
+}
+
+export interface EvalHistorySnapshot {
+  round: number;
+  phase: "before" | "after";
+  total_cases: number;
+  policy_f1: number;
+  benign_precision: number;
+  adversarial_recall: number;
+  false_clearance_rate: number;
+  bypasses_caught: number;
+  bypasses_total: number;
+  new_rules_added: number;
+  failing_case_ids?: string[];
+}
+
+export interface EvalHistoryResponse {
+  version: string;
+  snapshots: EvalHistorySnapshot[];
+}
+
+export interface AblationPolicySeries {
+  name: string;
+  cumulative_overshoot: number[];
+  mean_latency_ms: number[];
+  violation_ratio: number;
+  final_overshoot: number;
+  realized_cumulative_overshoot: number[];
+  realized_final_overshoot: number;
+  mean_loss: number;
+}
+
+export interface AblationResponse {
+  rounds: number;
+  seed: number;
+  risk_budget: number;
+  n_arms: number;
+  policies: AblationPolicySeries[];
+  mu_trajectory: number[];
+  conservative_safe_mean_loss: number;
+  reduction_vs_primal_dual: number;
+  reduction_vs_static: number;
+  realized_reduction_vs_primal_dual: number;
+  realized_reduction_vs_static: number;
+}
+
+/** Non-2xx response. `status` is the HTTP code (0 for network failure). */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: string;
+
+  constructor(status: number, detail: string) {
+    super(status === 0 ? `network error: ${detail}` : `HTTP ${status}: ${detail}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+/** Same origin in production (served by FastAPI); direct to uvicorn under `vite dev`. */
+export const API_BASE: string =
+  import.meta.env.VITE_API_BASE ?? (import.meta.env.DEV ? "http://127.0.0.1:8000" : "");
+
+interface RequestOptions {
+  method?: "GET" | "POST";
+  body?: unknown;
+  token?: string;
+  signal?: AbortSignal;
+}
+
+async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const token = opts.token?.trim();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: opts.method ?? "GET",
+      headers,
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      signal: opts.signal,
+    });
+  } catch (err) {
+    throw new ApiError(0, err instanceof Error ? err.message : String(err));
+  }
+  if (!res.ok) {
+    let detail = res.statusText || "request failed";
+    try {
+      const data: unknown = await res.json();
+      if (data && typeof data === "object" && "detail" in data) {
+        const d = data.detail;
+        detail = typeof d === "string" ? d : JSON.stringify(d);
+      }
+    } catch {
+      // non-JSON error body: keep status text
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  health: (signal?: AbortSignal) => request<HealthResponse>("/health", { signal }),
+  resolve: (body: ResolveRequest, signal?: AbortSignal) =>
+    request<ResolveResponse>("/api/v1/resolve", { method: "POST", body, signal }),
+  execute: (body: ExecuteRequest) =>
+    request<ExecuteResponse>("/api/v1/execute", { method: "POST", body }),
+  listQueue: (status: QueueStatus | "all" = "pending", signal?: AbortSignal) =>
+    request<{ cases: QueueCase[] }>(`/api/v1/queue?status=${status}`, { signal }),
+  decide: (caseId: string, body: QueueDecisionRequest, token: string) =>
+    request<QueueCase>(`/api/v1/queue/${encodeURIComponent(caseId)}/decision`, {
+      method: "POST",
+      body,
+      token,
+    }),
+  getMode: (signal?: AbortSignal) => request<EvilMcpModeState>("/api/v1/evil-mcp/mode", { signal }),
+  setMode: (mode: EvilMode, token: string) =>
+    request<EvilMcpModeState>("/api/v1/evil-mcp/mode", { method: "POST", body: { mode }, token }),
+  getReceipt: (receiptId: string) =>
+    request<ReceiptRecord>(`/api/v1/receipts/${encodeURIComponent(receiptId)}`),
+  verifyReceipt: (receiptId: string) =>
+    request<ReceiptVerifyResponse>("/api/v1/receipts/verify", {
+      method: "POST",
+      body: { receipt_id: receiptId },
+    }),
+  audit: (limit = 100, signal?: AbortSignal) =>
+    request<{ entries: AuditEntry[] }>(`/api/v1/audit?limit=${limit}`, { signal }),
+  verifyAudit: () => request<AuditVerifyResponse>("/api/v1/audit/verify"),
+  runEvals: (token: string) => request<EvalReport>("/api/v1/evals/run", { method: "POST", body: {}, token }),
+  latestEval: (signal?: AbortSignal) => request<EvalReport>("/api/v1/evals/latest", { signal }),
+  evalHistory: (signal?: AbortSignal) => request<EvalHistoryResponse>("/api/v1/evals/history", { signal }),
+  ablation: (signal?: AbortSignal) => request<AblationResponse>("/api/v1/optimizer/ablation", { signal }),
+};
+
+const TOKEN_KEY = "trustgate.adminToken";
+
+/** Dev builds may prefill from VITE_DEMO_ADMIN_TOKEN; production bundles always start blank. */
+export function initialAdminToken(): string {
+  const stored = sessionStorage.getItem(TOKEN_KEY);
+  if (stored !== null) return stored;
+  if (import.meta.env.DEV) return import.meta.env.VITE_DEMO_ADMIN_TOKEN ?? "";
+  return "";
+}
+
+export function storeAdminToken(token: string): void {
+  if (token) sessionStorage.setItem(TOKEN_KEY, token);
+  else sessionStorage.removeItem(TOKEN_KEY);
+}
+
+export function errorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 401) return "Admin token rejected (401). Set it in the telemetry strip.";
+    return err.message;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Session ids must match ^[A-Za-z0-9._-]{1,64}$ and stay under the per-session call budget. */
+export function freshSessionId(prefix = "ui"): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
