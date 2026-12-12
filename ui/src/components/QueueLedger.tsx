@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   api,
   errorMessage,
+  freshSessionId,
   type AuditEntry,
   type AuditVerifyResponse,
   type QueueCase,
@@ -292,6 +293,24 @@ function QueueSection({ token, ledgerTick, onLedgerChange, pending, active }: Qu
   const [pushback, setPushback] = useState<PushbackState | null>(null);
   const [actionError, setActionError] = useState<ActionError | null>(null);
   const [notice, setNotice] = useState<{ tone: Tone; text: string } | null>(null);
+  const [seeding, setSeeding] = useState(false);
+  const [seedError, setSeedError] = useState<string | null>(null);
+
+  // An empty queue hides the human-review story, so offer one public test attack that lands a real case here.
+  const sendTestAttack = async () => {
+    if (seeding) return;
+    setSeeding(true);
+    setSeedError(null);
+    try {
+      await api.runScenario("canary_exfil", freshSessionId("queue"));
+      onLedgerChange();
+      pending.reload();
+    } catch (err) {
+      setSeedError(errorMessage(err));
+    } finally {
+      setSeeding(false);
+    }
+  };
 
   const hasToken = token.trim().length > 0;
   useEffect(() => setPushback(null), [active, token]);
@@ -417,14 +436,23 @@ function QueueSection({ token, ledgerTick, onLedgerChange, pending, active }: Qu
         </div>
       ) : null}
 
-      {cases !== null && cases.length === 0 ? (
-        <Empty>
-          {filter === "pending"
-            ? "Queue clear. Nothing awaits human review."
-            : filter === "all"
-              ? "No cases yet. Held calls appear here."
-              : `No ${filter} cases yet.`}
-        </Empty>
+      {cases !== null && cases.length === 0 && filter === "pending" ? (
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-ink-700 px-6 py-6 text-center">
+          <span className="text-sm text-ink-200">Queue clear. Nothing awaits human review.</span>
+          <span className="max-w-md text-xs leading-5 text-ink-400">
+            Send one Secret leak call through TrustGate. It is blocked and lands here, so you can see what a
+            reviewer decides on.
+          </span>
+          <Button variant="pause" busy={seeding} onClick={() => void sendTestAttack()}>
+            Send a test attack
+          </Button>
+          {seedError ? (
+            <ErrorBanner title="Test attack failed" message={seedError} onRetry={() => void sendTestAttack()} busy={seeding} />
+          ) : null}
+        </div>
+      ) : null}
+      {cases !== null && cases.length === 0 && filter !== "pending" ? (
+        <Empty>{filter === "all" ? "No cases yet. Held calls appear here." : `No ${filter} cases yet.`}</Empty>
       ) : null}
 
       {cases !== null && cases.length > 0 ? (

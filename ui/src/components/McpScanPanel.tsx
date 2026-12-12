@@ -1,7 +1,8 @@
 // Scan tab: paste an MCP client config, get an A to F trust scorecard and a TrustGate-wrapped copy.
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { api, errorMessage, type AuditConfigResponse, type ServerAudit, type TrustGrade } from "../api";
-import { Badge, Button, Empty, ErrorBanner, FindingBadge, Panel, Spinner, toneClasses, type Tone } from "./ui";
+import { Badge, Button, Empty, ErrorBanner, ExampleNotice, FindingBadge, Panel, Spinner, toneClasses, type Tone } from "./ui";
+import { EXAMPLE_SCAN, EXAMPLE_SCAN_RECORDED_AT } from "../lib/exampleScan";
 
 /** Mirrors the backend MAX_CONFIG_TEXT_BYTES cap (64 KiB). */
 const MAX_CONFIG_BYTES = 64 * 1024;
@@ -118,7 +119,7 @@ type ScanState =
   | { status: "idle" }
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "ready"; result: AuditConfigResponse };
+  | { status: "ready"; result: AuditConfigResponse; recorded?: boolean };
 
 type CopyState = "idle" | "copied" | "failed";
 
@@ -128,8 +129,9 @@ const COPY_NOTE: Record<Exclude<CopyState, "idle">, { text: string; className: s
 };
 
 export default function McpScanPanel({ className }: { className?: string }) {
-  const [text, setText] = useState("");
-  const [scan, setScan] = useState<ScanState>({ status: "idle" });
+  // Open on the risky sample and its recorded scorecard; any edit or scan replaces the example.
+  const [text, setText] = useState(RISKY_SAMPLE);
+  const [scan, setScan] = useState<ScanState>({ status: "ready", result: EXAMPLE_SCAN, recorded: true });
   const [openRows, setOpenRows] = useState<ReadonlySet<number>>(() => new Set<number>());
   const [copyState, setCopyState] = useState<CopyState>("idle");
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -343,6 +345,7 @@ function ScanResults({
 
   return (
     <div className="flex flex-col gap-4">
+      {scan.recorded ? <ExampleNotice action="Scan config" recordedAt={EXAMPLE_SCAN_RECORDED_AT} /> : null}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-4">
           <GradeBadge grade={result.overall_grade} large />
