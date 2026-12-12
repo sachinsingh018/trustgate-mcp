@@ -516,6 +516,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/CandidateServer"
+        cached_snapshot:
+          type: boolean
+          default: false
+          description: True when live Wellknown calls timed out and the last live result from this server session was replayed.
     ExecuteRequest:
       type: object
       required: [server_id, tool_name, arguments]

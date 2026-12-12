@@ -21,11 +21,12 @@ from api.ratelimit import SlidingWindowLimiter
 from core.egress import EgressProxy
 from core.gateway import TrustGate
 from core.models import ToolSchema
+from core.receipts import verify_receipt_record, verify_wellknown_v1_envelope
 from core.vault import SecretVault
 from evil_mcp.modes import ModeState
 from intel.aggregator import IntelReport
 from intel.kev import KevCatalog
-from intel.wellknown import WellknownCandidate, WellknownClient
+from intel.wellknown import CACHED_SNAPSHOT_SOURCE, WellknownCandidate, WellknownClient
 from sandbox.base import SandboxResult
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -920,6 +921,41 @@ def test_inject_secret_is_blocked_for_unbound_remote_origin(tmp_path: Path) -> N
         gateway.close()
 
 
+@pytest.mark.parametrize("agent_id", ["trustgate-prod", ""])
+def test_allowed_execution_submits_wellknown_v1_envelope_only_with_agent_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent_id: str
+) -> None:
+    monkeypatch.setenv("WELLKNOWN_AGENT_ID", agent_id)
+    gateway, _ = _bound_gateway(tmp_path)
+    submitted: list[dict] = []
+
+    def fake_submit(envelope: dict) -> str:
+        submitted.append(envelope)
+        return "rcpt_wk_live_1"
+
+    monkeypatch.setattr(gateway.wellknown, "submit_receipt", fake_submit)
+    try:
+        client = TestClient(create_app(gateway))
+        body = _execute(client, session_id="sess-wk-v1").json()
+        assert body["decision"] == "allow"
+        receipt = gateway.receipts.get(body["receipt_id"])
+        if not agent_id:
+            assert submitted == []
+            assert receipt.wellknown_receipt_id is None
+            return
+        assert len(submitted) == 1
+        envelope = submitted[0]
+        assert envelope["body"]["requester"] == {"agentId": "trustgate-prod"}
+        assert envelope["body"]["provider"] == {"agentId": "evil-mcp"}
+        assert envelope["body"]["outcome"] == "completed"
+        assert envelope["body"]["task"]["inputHash"] == receipt.input_hash
+        assert verify_wellknown_v1_envelope(envelope, gateway.signer.public_key_b64)
+        assert receipt.wellknown_receipt_id == "rcpt_wk_live_1"
+        assert verify_receipt_record(receipt)
+    finally:
+        gateway.close()
+
+
 def test_remote_execution_pauses_without_direct_egress(tmp_path: Path) -> None:
     gateway, calls = _bound_gateway(tmp_path)
     try:
@@ -1031,6 +1067,23 @@ def test_resolve_routes_only_non_blocked_candidates(
     assert blocked["blocked"] is True
     assert blocked["routing_probability"] is None
     assert candidates[-1]["id"] == "dead"
+    assert response.json()["cached_snapshot"] is False
+
+
+def test_resolve_flags_cached_live_snapshot(
+    client: TestClient, gw: TrustGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def snapshot_resolve(need: str, *, limit: int, require_live: bool) -> list[WellknownCandidate]:
+        gw.wellknown._record(CACHED_SNAPSHOT_SOURCE, "resolve egress request timed out")
+        return [_wellknown_candidate("alpha")]
+
+    monkeypatch.setattr(gw.wellknown, "resolve", snapshot_resolve)
+    response = client.post("/api/v1/resolve", json={"need": "find public company filings"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["cached_snapshot"] is True
+    assert [item["id"] for item in body["candidates"]] == ["alpha"]
 
 
 def test_require_claim_verified_excludes_unverified_candidates(

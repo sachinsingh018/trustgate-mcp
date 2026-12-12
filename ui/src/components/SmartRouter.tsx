@@ -205,6 +205,20 @@ export default function SmartRouter({ className, active }: { className?: string;
   } else {
     results = (
       <div className={`flex flex-col gap-3 transition-opacity ${loading ? "opacity-60" : ""}`}>
+        {data.cached_snapshot ? (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-pause/50 bg-pause/10 px-3 py-2 text-[12px] leading-5 text-ink-300"
+          >
+            <Badge tone="pause" mono>
+              Cached live snapshot
+            </Badge>
+            <span>
+              Wellknown timed out, so this is the last live result from this session. Hard blocks and routing still
+              ran on it.
+            </span>
+          </div>
+        ) : null}
         <p className="text-[13px] text-ink-400">
           {data.candidates.length} live servers for <span className="text-ink-100">{data.query}</span>, safest and
           fastest first.

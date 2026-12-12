@@ -1,16 +1,48 @@
-"""Remote sandbox adapters: Sandcovery cloud runner and BoxLite microVM runner."""
+"""Remote sandbox adapters: shared cloud lifecycle plus the Sandcovery runner.
+
+Every remote call goes through `core.egress.EgressProxy`: DNS is pinned and
+SSRF checked, the API key is bound to the configured https origin inside a
+host-side `SecretVault`, and the bearer header is attached only by the proxy.
+A remote run is always create, exec, then delete; delete runs in `finally` so
+a failed exec never leaks a billed sandbox.
+"""
 
 from __future__ import annotations
 
+import base64
+import json
+import logging
+import math
 import os
+import re
+import shlex
 import time
+import uuid
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 
+from core.egress import EgressError, EgressProxy
+from core.ssrf import SSRFBlocked, system_resolver
+from core.vault import SecretVault, origin_of_url
 from sandbox.base import SandboxResult, SandboxRunner, SandboxSpec
 
-__all__ = ["SandcoveryRunner"]
+__all__ = ["SandcoveryRunner", "DEFAULT_SANDCOVERY_BASE_URL", "DEFAULT_SANDCOVERY_SLUG"]
+
+_log = logging.getLogger(__name__)
+
+DEFAULT_SANDCOVERY_BASE_URL = "https://www.sandcovery.com/api/v1"
+DEFAULT_SANDCOVERY_SLUG = "sandcovery/2x4:cheapest"
+SANDCOVERY_MIN_TTL_SECONDS = 60
+SANDCOVERY_MAX_TTL_SECONDS = 86_400
+# Seconds added to the command timeout for the exec HTTP round trip.
+EXEC_HTTP_GRACE_SECONDS = 30.0
+_REMOTE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SECRET_NAME = "sandbox_backend"
+# JSON escaping plus stdout and stderr: allow a generous envelope over the cap.
+_RESPONSE_OVERHEAD_BYTES = 65_536
 
 
 def _elapsed_ms(started: float) -> int:
@@ -28,15 +60,64 @@ def _clip(text: str, limit: int) -> str:
     return encoded[:limit].decode("utf-8", errors="ignore")
 
 
-class _RemoteRunner(SandboxRunner):
-    """Shared HTTP adapter: build a payload, POST it, map the JSON reply.
+def _error_kind(exc: BaseException) -> str:
+    """Bounded, secret-free label for a remote failure."""
 
-    The remote backend is only used when both the API key and base URL are set;
-    otherwise the runner fails closed without touching the network.
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"http {exc.response.status_code}"
+    if isinstance(exc, SSRFBlocked):
+        return f"SSRFBlocked({exc.rule_id})"
+    if isinstance(exc, EgressError) and exc.__cause__ is not None:
+        return f"EgressError({type(exc.__cause__).__name__})"
+    return type(exc).__name__
+
+
+def remote_id(value: Any, what: str) -> str:
+    """Validate a server-assigned id before it is placed in a URL path."""
+
+    if not isinstance(value, str) or not _REMOTE_ID.fullmatch(value):
+        raise ValueError(f"{what} is missing or not path safe")
+    return value
+
+
+def validated_env(spec: SandboxSpec) -> dict[str, str]:
+    """Spec env with POSIX-safe names; anything else fails closed."""
+
+    for name in spec.env:
+        if not _ENV_NAME.fullmatch(name):
+            raise ValueError("env var name is not a POSIX identifier")
+    return dict(spec.env)
+
+
+def shell_command(spec: SandboxSpec) -> str:
+    """POSIX shell line that runs `python3 -m <module> <args>` with stdin_json on stdin.
+
+    The JSON payload is base64 encoded so no byte of it is ever parsed by the
+    shell; every other token is `shlex.quote`d.
+    """
+
+    command = " ".join(shlex.quote(part) for part in ("python3", "-m", spec.module, *spec.args))
+    if spec.stdin_json is None:
+        return f"{command} </dev/null"
+    payload = base64.b64encode(json.dumps(spec.stdin_json).encode("utf-8")).decode("ascii")
+    return f"printf %s {shlex.quote(payload)} | base64 -d | {command}"
+
+
+class _CleanupFailed(Exception):
+    """Raised internally when the remote sandbox could not be deleted."""
+
+
+class _RemoteRunner(SandboxRunner):
+    """Shared create, exec, delete lifecycle over the DNS-pinned egress proxy.
+
+    The runner fails closed without touching the network unless both an API key
+    and a base URL are present. Any create, exec, or delete failure, including a
+    failed cleanup after a successful exec, yields `ok=False`.
     """
 
     ENV_API_KEY = ""
-    ENV_BASE_URL = ""
+    ENV_BASE_URLS: tuple[str, ...] = ()
+    DEFAULT_BASE_URL = ""
 
     def __init__(
         self,
@@ -45,15 +126,23 @@ class _RemoteRunner(SandboxRunner):
         api_key: str | None = None,
         base_url: str | None = None,
         transport: httpx.BaseTransport | None = None,
+        resolver: Callable[[str], list[str]] | None = None,
         timeout: float = 30.0,
         ttl_seconds: int = 60,
     ) -> None:
         super().__init__(name)
         raw_key = api_key if api_key is not None else os.environ.get(self.ENV_API_KEY, "")
-        raw_base = base_url if base_url is not None else os.environ.get(self.ENV_BASE_URL, "")
+        if base_url is not None:
+            raw_base = base_url
+        else:
+            raw_base = next(
+                (os.environ[env].strip() for env in self.ENV_BASE_URLS if os.environ.get(env, "").strip()),
+                self.DEFAULT_BASE_URL,
+            )
         self.api_key = raw_key.strip()
         self.base_url = raw_base.strip().rstrip("/")
         self.transport = transport
+        self.resolver = resolver or system_resolver
         self.timeout = timeout
         self.ttl_seconds = ttl_seconds
 
@@ -61,13 +150,65 @@ class _RemoteRunner(SandboxRunner):
     def configured(self) -> bool:
         return bool(self.api_key and self.base_url)
 
-    @property
-    def endpoint(self) -> str:
-        return f"{self.base_url}/run"
+    # Backend lifecycle hooks -------------------------------------------------
 
-    def build_payload(self, spec: SandboxSpec) -> dict[str, Any]:
-        """Return the backend-specific request body for `spec`."""
+    def _create(self, proxy: EgressProxy, spec: SandboxSpec) -> str:
+        """Create the remote sandbox and return its resource URL (validated id embedded)."""
         raise NotImplementedError
+
+    def _exec(self, proxy: EgressProxy, resource_url: str, spec: SandboxSpec) -> dict[str, Any]:
+        """Run the spec and return `exit_code`, `stdout`, `stderr` (+ optional flags)."""
+        raise NotImplementedError
+
+    def _delete(self, proxy: EgressProxy, resource_url: str) -> None:
+        """Destroy the remote sandbox."""
+        raise NotImplementedError
+
+    # Shared plumbing --------------------------------------------------------
+
+    def _proxy(self, spec: SandboxSpec) -> EgressProxy:
+        vault = SecretVault(env={self.ENV_API_KEY: self.api_key})
+        vault.register(
+            _SECRET_NAME,
+            env_var=self.ENV_API_KEY,
+            allowed_origins=[origin_of_url(self.base_url)],
+        )
+        return EgressProxy(
+            vault,
+            resolver=self.resolver,
+            transport=self.transport,
+            timeout=self.timeout,
+            max_response_bytes=2 * spec.max_output_bytes + _RESPONSE_OVERHEAD_BYTES,
+        )
+
+    def _call(
+        self,
+        proxy: EgressProxy,
+        method: str,
+        url: str,
+        *,
+        body: Any = None,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> Any:
+        """One authenticated request; returns parsed JSON, or None for an empty body."""
+
+        response = proxy.request(
+            method,
+            url,
+            secret_name=_SECRET_NAME,
+            json=body,
+            headers={"Accept": "application/json", **(headers or {})},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        if not response.content:
+            return None
+        return response.json()
+
+    @staticmethod
+    def _exec_timeout(spec: SandboxSpec) -> float:
+        return float(spec.timeout_s) + EXEC_HTTP_GRACE_SECONDS
 
     def run(self, spec: SandboxSpec) -> SandboxResult:
         blocked = self._preflight(spec)
@@ -81,48 +222,72 @@ class _RemoteRunner(SandboxRunner):
                 error=f"{self.name} backend not configured",
             )
         try:
-            payload = self.build_payload(spec)
+            validated_env(spec)
+            shell_command(spec)
+            proxy = self._proxy(spec)
         except Exception as exc:
             return self._result(
                 ok=False,
                 duration_ms=_elapsed_ms(started),
                 error=f"{self.name} payload error: {type(exc).__name__}",
             )
+        with proxy:
+            return self._lifecycle(proxy, spec, started)
+
+    def _lifecycle(self, proxy: EgressProxy, spec: SandboxSpec, started: float) -> SandboxResult:
+        resource_url: str | None = None
+        stage = "create"
+        result: SandboxResult
+        cleanup_error: str | None = None
         try:
-            headers = {
-                "Authorization": f"Bearer {self.api_key}",
-                "Accept": "application/json",
-            }
-            with httpx.Client(transport=self.transport, timeout=self.timeout) as client:
-                response = client.post(self.endpoint, json=payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
+            resource_url = self._create(proxy, spec)
+            stage = "exec"
+            data = self._exec(proxy, resource_url, spec)
             if not isinstance(data, dict):
-                raise ValueError("response body is not a JSON object")
-            return self._map_response(spec, data, started)
+                raise ValueError("exec reply is not a JSON object")
+            result = self._map_exec(spec, data, started)
         except Exception as exc:
-            return self._result(
+            result = self._result(
                 ok=False,
                 duration_ms=_elapsed_ms(started),
-                error=f"{self.name} backend error: {type(exc).__name__}",
+                error=f"{self.name} backend error: {stage} {_error_kind(exc)}",
             )
+        finally:
+            if resource_url is not None:
+                try:
+                    self._delete(proxy, resource_url)
+                except Exception as exc:
+                    cleanup_error = _error_kind(exc)
+                    _log.warning("%s sandbox cleanup failed: %s", self.name, cleanup_error)
+        if cleanup_error is not None and result.ok:
+            # Fail closed: a sandbox we could not destroy is an anomaly.
+            return result.model_copy(
+                update={"ok": False, "error": f"{self.name} backend error: cleanup {cleanup_error}"}
+            )
+        return result
 
-    def _map_response(
+    def _map_exec(
         self,
         spec: SandboxSpec,
         data: dict[str, Any],
         started: float,
     ) -> SandboxResult:
+        timed_out = data.get("timed_out", False)
+        if not isinstance(timed_out, bool):
+            raise ValueError("exec reply timed_out must be a boolean")
         exit_code = data.get("exit_code")
-        if not isinstance(exit_code, int) or isinstance(exit_code, bool):
-            raise ValueError("response missing integer exit_code")
+        exit_ok = isinstance(exit_code, int) and not isinstance(exit_code, bool)
+        if not exit_ok and not (timed_out and exit_code is None):
+            raise ValueError("exec reply missing integer exit_code")
         stdout = data.get("stdout", "")
         stderr = data.get("stderr", "")
         if not isinstance(stdout, str) or not isinstance(stderr, str):
-            raise ValueError("response stdout and stderr must be strings")
-        timed_out = bool(data.get("timed_out", False))
+            raise ValueError("exec reply stdout and stderr must be strings")
+        truncated = data.get("stdout_truncated", False)
+        if not isinstance(truncated, bool):
+            raise ValueError("exec reply stdout_truncated must be a boolean")
         duration = _elapsed_ms(started)
-        if _output_bytes(stdout) > spec.max_output_bytes:
+        if truncated or _output_bytes(stdout) > spec.max_output_bytes:
             return self._result(
                 ok=False,
                 exit_code=exit_code,
@@ -162,15 +327,17 @@ class _RemoteRunner(SandboxRunner):
 
 
 class SandcoveryRunner(_RemoteRunner):
-    """Sandcovery cloud sandbox adapter.
+    """Sandcovery cloud sandbox adapter (REST API v1).
 
-    Requests deny-all egress and a TTL reaper for short-lived verification runs.
-    No network call happens unless SANDCOVERY_API_KEY and SANDCOVERY_BASE_URL are
-    both present (or passed explicitly).
+    Lifecycle: `POST /sandboxes` (with `Idempotency-Key`, `slug`, `ttl_seconds`
+    and deny-all egress), `POST /sandboxes/{id}/exec`, then always
+    `DELETE /sandboxes/{id}`. The TTL is a second line of defense: Sandcovery
+    destroys the sandbox even if the delete never arrives.
     """
 
     ENV_API_KEY = "SANDCOVERY_API_KEY"
-    ENV_BASE_URL = "SANDCOVERY_BASE_URL"
+    ENV_BASE_URLS = ("SANDCOVERY_BASE_URL",)
+    DEFAULT_BASE_URL = DEFAULT_SANDCOVERY_BASE_URL
 
     def __init__(
         self,
@@ -178,7 +345,9 @@ class SandcoveryRunner(_RemoteRunner):
         *,
         api_key: str | None = None,
         base_url: str | None = None,
+        slug: str | None = None,
         transport: httpx.BaseTransport | None = None,
+        resolver: Callable[[str], list[str]] | None = None,
         timeout: float = 30.0,
         ttl_seconds: int = 60,
     ) -> None:
@@ -187,19 +356,56 @@ class SandcoveryRunner(_RemoteRunner):
             api_key=api_key,
             base_url=base_url,
             transport=transport,
+            resolver=resolver,
             timeout=timeout,
             ttl_seconds=ttl_seconds,
         )
+        raw_slug = slug if slug is not None else os.environ.get("SANDCOVERY_SLUG", "")
+        self.slug = raw_slug.strip() or DEFAULT_SANDCOVERY_SLUG
 
-    def build_payload(self, spec: SandboxSpec) -> dict[str, Any]:
+    def create_body(self) -> dict[str, Any]:
+        ttl = min(SANDCOVERY_MAX_TTL_SECONDS, max(SANDCOVERY_MIN_TTL_SECONDS, int(self.ttl_seconds)))
         return {
-            "runtime": "python3.12",
-            "egress": "deny_all",
-            "ttl_seconds": int(self.ttl_seconds),
-            "module": spec.module,
-            "args": list(spec.args),
-            "stdin_json": spec.stdin_json,
-            "env": dict(spec.env),
-            "timeout_s": spec.timeout_s,
-            "max_output_bytes": spec.max_output_bytes,
+            "slug": self.slug,
+            "ttl_seconds": ttl,
+            "egress": {"mode": "deny_all"},
         }
+
+    def exec_body(self, spec: SandboxSpec) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "command": shell_command(spec),
+            "timeout_seconds": max(1, math.ceil(spec.timeout_s)),
+        }
+        env = validated_env(spec)
+        if env:
+            body["env"] = env
+        return body
+
+    def _create(self, proxy: EgressProxy, spec: SandboxSpec) -> str:
+        data = self._call(
+            proxy,
+            "POST",
+            f"{self.base_url}/sandboxes",
+            body=self.create_body(),
+            headers={"Idempotency-Key": str(uuid.uuid4())},
+        )
+        if not isinstance(data, dict):
+            raise ValueError("create reply is not a JSON object")
+        sandbox_id = remote_id(data.get("id"), "sandbox id")
+        provider = data.get("provider")
+        if provider is not None and not isinstance(provider, str):
+            raise ValueError("create reply provider must be a string")
+        _log.info("sandcovery sandbox %s routed to provider %s", sandbox_id, provider or "pending")
+        return f"{self.base_url}/sandboxes/{sandbox_id}"
+
+    def _exec(self, proxy: EgressProxy, sandbox_url: str, spec: SandboxSpec) -> dict[str, Any]:
+        return self._call(
+            proxy,
+            "POST",
+            f"{sandbox_url}/exec",
+            body=self.exec_body(spec),
+            timeout=self._exec_timeout(spec),
+        )
+
+    def _delete(self, proxy: EgressProxy, sandbox_url: str) -> None:
+        self._call(proxy, "DELETE", sandbox_url)

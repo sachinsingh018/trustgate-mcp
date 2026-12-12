@@ -9,6 +9,7 @@ from core.egress import EgressProxy
 from core.vault import SecretVault
 from intel.errors import IntelUnavailable
 from intel.wellknown import (
+    CACHED_SNAPSHOT_SOURCE,
     DEFAULT_TIMEOUT_SECONDS,
     RESOLVE_CACHE_TTL_SECONDS,
     RESOLVE_TIMEOUT_SECONDS,
@@ -280,5 +281,72 @@ def test_per_request_timeouts_reach_the_transport(monkeypatch):
 
     assert client.timeout == DEFAULT_TIMEOUT_SECONDS
     assert len(timeouts) == 2
-    assert timeouts[0]["read"] == RESOLVE_TIMEOUT_SECONDS == 8.0
-    assert timeouts[1]["read"] == SEARCH_TIMEOUT_SECONDS == 6.0
+    assert timeouts[0]["read"] == RESOLVE_TIMEOUT_SECONDS == 6.0
+    assert timeouts[1]["read"] == SEARCH_TIMEOUT_SECONDS == 10.0
+
+
+class _Outage:
+    """Serves live resolve results until `down` is set, then times out everything."""
+
+    def __init__(self) -> None:
+        self.down = False
+        self.calls: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append(request)
+        if self.down:
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(200, request=request, json=_resolve_payload())
+
+
+def test_timeout_after_live_success_serves_cached_live_snapshot(monkeypatch):
+    _go_online(monkeypatch)
+    clock = _Clock()
+    outage = _Outage()
+    client = _client(outage, clock=clock)
+    first = client.resolve("summarize filings")
+    assert client.last_source == "live"
+
+    outage.down = True
+    clock.advance(RESOLVE_CACHE_TTL_SECONDS * 3)
+    snapshot = client.resolve("summarize filings")
+
+    assert [item.id for item in snapshot] == ["alpha", "gamma"]
+    assert snapshot[0] is not first[0]
+    assert client.last_source == CACHED_SNAPSHOT_SOURCE
+    assert client.last_reason == (
+        "resolve egress request timed out; search fallback egress request timed out"
+    )
+    assert len(outage.calls) == 3
+
+
+def test_timeout_without_any_live_success_for_query_fails_closed(monkeypatch):
+    _go_online(monkeypatch)
+    outage = _Outage()
+    client = _client(outage)
+    client.resolve("summarize filings")
+
+    outage.down = True
+    with pytest.raises(IntelUnavailable):
+        client.resolve("weather alerts")
+    assert client.last_source == "unavailable"
+
+
+def test_non_timeout_failure_never_serves_snapshot(monkeypatch):
+    _go_online(monkeypatch)
+    clock = _Clock()
+    state = {"fail": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if state["fail"]:
+            return _resolve_server_error(request)
+        return httpx.Response(200, request=request, json=_resolve_payload())
+
+    client = _client(handler, clock=clock)
+    client.resolve("summarize filings")
+    state["fail"] = True
+    clock.advance(RESOLVE_CACHE_TTL_SECONDS)
+    with pytest.raises(IntelUnavailable):
+        client.resolve("summarize filings")
+    assert client.last_source == "unavailable"
+    assert client.last_reason == "http status 500"

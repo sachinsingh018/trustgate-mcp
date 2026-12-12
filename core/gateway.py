@@ -86,6 +86,7 @@ from intel.kev import KevCatalog
 from intel.osv import OsvClient
 from intel.shodan import ShodanInternetDB
 from intel.wellknown import (
+    CACHED_SNAPSHOT_SOURCE,
     DEFAULT_TIMEOUT_SECONDS as WELLKNOWN_TIMEOUT_SECONDS,
     WellknownCandidate,
     WellknownClient,
@@ -394,6 +395,7 @@ class TrustGate:
             limit=req.limit,
             require_live=req.require_live,
         )
+        source = getattr(self.wellknown, "last_source", "unknown")
         evaluated: list[_Evaluated] = []
         for candidate in candidates:
             findings, intel_facts = self._resolve_findings(candidate.to_facts(), candidate.tools)
@@ -448,7 +450,7 @@ class TrustGate:
                 "need": req.need,
                 "limit": req.limit,
                 "require_live": req.require_live,
-                "source": getattr(self.wellknown, "last_source", "unknown"),
+                "source": source,
                 "routing": routing,
                 "candidates": [
                     {
@@ -461,7 +463,11 @@ class TrustGate:
                 ],
             },
         )
-        return ResolveResponse(query=req.need, candidates=scored)
+        return ResolveResponse(
+            query=req.need,
+            candidates=scored,
+            cached_snapshot=source == CACHED_SNAPSHOT_SOURCE,
+        )
 
     def execute(self, req: ExecuteRequest) -> ExecuteResponse:
         """Run the six-stage fail-closed execution pipeline for one tool call."""
@@ -1176,9 +1182,15 @@ class TrustGate:
             receipt = self.signer.sign(receipt_input, receipt_output, decision)
             self.receipts.save(receipt)
 
-        if decision == "allow" and not self.offline:
+        if decision == "allow" and not self.offline and self.settings.wellknown_agent_id:
             try:
-                wellknown_id = self.wellknown.submit_receipt(receipt.model_dump(mode="json"))
+                envelope = self.signer.to_wellknown_v1_envelope(
+                    receipt,
+                    description=f"TrustGate firewall verdict for {req.tool_name} on {req.server_id}"[:500],
+                    provider_agent_id=req.server_id,
+                    requester_agent_id=self.settings.wellknown_agent_id,
+                )
+                wellknown_id = self.wellknown.submit_receipt(envelope)
             except Exception:
                 wellknown_id = None
             if wellknown_id:

@@ -2,13 +2,16 @@
 
 Live calls go through the origin-bound `core.egress.EgressProxy`: the API key is
 attached host-side from the vault, DNS is pinned and SSRF-checked, and every
-request is bounded by a timeout. Resolve uses an 8 second budget; if it times
-out, the client retries as a live search (6 seconds, MCP only, live, remote)
-before failing closed. Successful live resolve results are cached in memory for
-10 minutes and replayed as deep copies; failures and fixture records are never
-cached. When the client is configured for offline use it serves the bundled
-fixture. When live evidence is expected but missing, the client fails closed and
-never substitutes fixture records.
+request is bounded by a timeout. Resolve uses a 6 second budget; if it times
+out, the client retries as a live search (10 seconds, MCP only, live, remote).
+Successful live resolve results are cached in memory for 10 minutes and replayed
+as deep copies; failures and fixture records are never cached. If a timed-out
+resolve and its search fallback both fail, the last live result that succeeded
+for the same query in this process is replayed with source `cached_snapshot`;
+with no prior live success the client fails closed. When the client is
+configured for offline use it serves the bundled fixture. When live evidence is
+expected but missing, the client fails closed and never substitutes fixture
+records.
 """
 
 from __future__ import annotations
@@ -40,9 +43,10 @@ _log = logging.getLogger(__name__)
 _FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "wellknown_fixture.json"
 _AGENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 DEFAULT_TIMEOUT_SECONDS = 15.0
-RESOLVE_TIMEOUT_SECONDS = 8.0
-SEARCH_TIMEOUT_SECONDS = 6.0
+RESOLVE_TIMEOUT_SECONDS = 6.0
+SEARCH_TIMEOUT_SECONDS = 10.0
 RESOLVE_CACHE_TTL_SECONDS = 600.0
+CACHED_SNAPSHOT_SOURCE = "cached_snapshot"
 _LIVE_STATUS = "live"
 _WELLKNOWN_SECRET = "wellknown"
 _MAX_REASON_LENGTH = 160
@@ -454,6 +458,9 @@ class WellknownClient:
         self._resolve_cache: dict[
             tuple[str, int, bool], tuple[float, list[WellknownCandidate]]
         ] = {}
+        # Last live success per query for this process; only replayed when a
+        # timed-out resolve and its search fallback both fail.
+        self._last_known_good: dict[tuple[str, int, bool], list[WellknownCandidate]] = {}
         self._provenance = threading.local()
         self._default_source = "fixture" if self.offline else "unknown"
         self._default_reason: str | None = "offline mode" if self.offline else None
@@ -695,6 +702,14 @@ class WellknownClient:
                 f"resolve {_safe_reason(resolve_timeout)}; "
                 f"search fallback {_safe_reason(exc)}"
             )[:_MAX_REASON_LENGTH]
+            snapshot = self._last_known_good_lookup(cache_key)
+            if snapshot is not None:
+                self._record(CACHED_SNAPSHOT_SOURCE, reason)
+                _log.warning(
+                    "wellknown resolve and search fallback failed; replaying last live snapshot: %s",
+                    reason,
+                )
+                return snapshot
             self._record("unavailable", reason)
             _log.warning(
                 "wellknown resolve and search fallback failed; failing closed: %s",
@@ -720,6 +735,17 @@ class WellknownClient:
                 return None
             return [item.model_copy(deep=True) for item in candidates]
 
+    def _last_known_good_lookup(
+        self, key: tuple[str, int, bool] | None
+    ) -> list[WellknownCandidate] | None:
+        if key is None:
+            return None
+        with self._cache_lock:
+            entry = self._last_known_good.get(key)
+            if entry is None:
+                return None
+            return [item.model_copy(deep=True) for item in entry]
+
     def _cache_store(
         self,
         key: tuple[str, int, bool] | None,
@@ -731,12 +757,16 @@ class WellknownClient:
             return
         now = self._clock()
         copies = [item.model_copy(deep=True) for item in candidates]
+        snapshot = [item.model_copy(deep=True) for item in candidates]
         with self._cache_lock:
-            self._resolve_cache.pop(key, None)
-            self._resolve_cache[key] = (now, copies)
-            while len(self._resolve_cache) > _RESOLVE_CACHE_MAX_ENTRIES:
-                oldest = next(iter(self._resolve_cache))
-                del self._resolve_cache[oldest]
+            for store, value in (
+                (self._resolve_cache, (now, copies)),
+                (self._last_known_good, snapshot),
+            ):
+                store.pop(key, None)
+                store[key] = value
+                while len(store) > _RESOLVE_CACHE_MAX_ENTRIES:
+                    del store[next(iter(store))]
 
     def _fixture_resolve(
         self, need: str, limit: int, require_live: bool
@@ -865,6 +895,40 @@ class WellknownClient:
         except Exception as exc:
             self._record_failure("receipt submission", exc)
             return None
+
+    def verify_receipt_remote(self, envelope: dict[str, Any]) -> bool:
+        """Ask Wellknown's stateless `POST /receipts/verify` to check a v1 envelope.
+
+        Returns True only for an explicit boolean `valid`/`verified` true answer;
+        offline, unconfigured, transport, and shape failures all return False.
+        """
+
+        if self.offline:
+            self._record_fixture()
+            return False
+        if not self._can_call_live():
+            self._record(
+                "unavailable",
+                self.last_reason or self._config_reason or "wellknown live client is not configured",
+            )
+            return False
+        try:
+            response = self._request("POST", f"{self.base_url}/receipts/verify", body=envelope)
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("unexpected wellknown verify shape")
+            nested = payload.get("data")
+            if isinstance(nested, dict):
+                payload = nested
+            verdict = _first(payload, "valid", "verified")
+            if not isinstance(verdict, bool):
+                raise ValueError("unexpected wellknown verify shape")
+            self._record("live")
+            return verdict
+        except Exception as exc:
+            self._record_failure("receipt verification", exc)
+            return False
 
     def close(self) -> None:
         if self._owns_egress and self._egress is not None:

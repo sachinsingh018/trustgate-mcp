@@ -5,16 +5,19 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import os
+import re
 import sqlite3
 import threading
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from pydantic import Field
 
 from core.audit import canonical_json
 from core.models import StrictModel
@@ -28,6 +31,21 @@ CREATE TABLE IF NOT EXISTS receipts (
 """
 
 OFFLINE_REASON = "rekor anchor not yet available"
+
+WELLKNOWN_RECEIPT_VERSION = "1"
+WELLKNOWN_CAPABILITY = "security.mcp-firewall"
+WELLKNOWN_AGENT_ID_ENV = "WELLKNOWN_AGENT_ID"
+DEFAULT_WELLKNOWN_AGENT_ID = "trustgate-mcp"
+WellknownOutcome = Literal["completed", "failed", "cancelled", "disputed"]
+# TrustGate verdict -> Wellknown task outcome. Anything unknown is "failed".
+_WELLKNOWN_OUTCOMES: dict[str, WellknownOutcome] = {
+    "allow": "completed",
+    "block": "cancelled",
+    "pause_for_review": "disputed",
+}
+_SHA256_PREFIXED = re.compile(r"^sha256:[0-9a-f]{64}$")
+_NONCE = re.compile(r"^[0-9a-f]{8,}$")
+_B64URL_NOPAD = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class ReceiptRecord(StrictModel):
@@ -97,6 +115,82 @@ def verify_receipt_record(record: ReceiptRecord) -> bool:
         return False
 
 
+class WellknownTask(StrictModel):
+    description: str = Field(min_length=1, max_length=500)
+    capability: str = Field(min_length=1, max_length=128)
+    inputHash: str = Field(pattern=_SHA256_PREFIXED.pattern)
+    outputHash: str = Field(pattern=_SHA256_PREFIXED.pattern)
+
+
+class WellknownParty(StrictModel):
+    agentId: str = Field(min_length=1, max_length=128)
+
+
+class WellknownTimeline(StrictModel):
+    requestedAt: str
+    acceptedAt: str
+    completedAt: str
+
+
+class WellknownReceiptBody(StrictModel):
+    """Wellknown signed task receipt body, spec version 1."""
+
+    version: Literal["1"]
+    nonce: str = Field(pattern=_NONCE.pattern)
+    task: WellknownTask
+    requester: WellknownParty
+    provider: WellknownParty
+    timeline: WellknownTimeline
+    outcome: WellknownOutcome
+
+
+class WellknownReceiptEnvelope(StrictModel):
+    body: WellknownReceiptBody
+    requesterSignature: str = Field(pattern=_B64URL_NOPAD.pattern)
+
+
+def b64url_nopad(data: bytes) -> str:
+    """Base64url without `=` padding (RFC 4648 section 5)."""
+
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def _b64url_decode(value: str) -> bytes:
+    if not isinstance(value, str) or not _B64URL_NOPAD.fullmatch(value):
+        raise ValueError("signature must be unpadded base64url")
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def wellknown_v1_digest_hex(body: dict[str, Any]) -> str:
+    """SHA-256 hex digest of the canonical JSON body (recursively sorted keys, `,`/`:`)."""
+
+    return hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
+
+
+def wellknown_outcome(trustgate_outcome: str) -> WellknownOutcome:
+    return _WELLKNOWN_OUTCOMES.get(trustgate_outcome, "failed")
+
+
+def wellknown_agent_id() -> str:
+    """Requester agent id from `WELLKNOWN_AGENT_ID`, or the TrustGate fallback."""
+
+    return os.environ.get(WELLKNOWN_AGENT_ID_ENV, "").strip() or DEFAULT_WELLKNOWN_AGENT_ID
+
+
+def verify_wellknown_v1_envelope(envelope: dict[str, Any], public_key_b64: str) -> bool:
+    """Verify a v1 envelope: Ed25519 over the ASCII hex digest of the canonical body; never raises."""
+
+    try:
+        parsed = WellknownReceiptEnvelope.model_validate(envelope)
+        public_key = Ed25519PublicKey.from_public_bytes(_b64decode(public_key_b64, "public key"))
+        signature = _b64url_decode(parsed.requesterSignature)
+        digest_hex = wellknown_v1_digest_hex(parsed.body.model_dump(mode="json"))
+        public_key.verify(signature, digest_hex.encode("ascii"))
+        return True
+    except Exception:
+        return False
+
+
 class ReceiptSigner:
     """Signs canonical v1 receipts; ephemeral key when no key is provided."""
 
@@ -138,6 +232,49 @@ class ReceiptSigner:
     @staticmethod
     def verify(record: ReceiptRecord) -> bool:
         return verify_receipt_record(record)
+
+    def to_wellknown_v1_envelope(
+        self,
+        record: ReceiptRecord,
+        *,
+        description: str,
+        provider_agent_id: str,
+        requester_agent_id: str | None = None,
+        requested_at: str | None = None,
+        accepted_at: str | None = None,
+        nonce: str | None = None,
+    ) -> dict[str, Any]:
+        """Build a signed Wellknown v1 task receipt envelope for `record`.
+
+        The local `ReceiptRecord` signature is untouched; this signs a separate
+        Wellknown body: Ed25519 over `sha256(canonical_json(body)).hexdigest()`
+        as ASCII bytes, encoded as unpadded base64url.
+        """
+
+        if record.public_key_b64 != self.public_key_b64:
+            raise ValueError("record was not signed by this signer")
+        completed_at = record.created_at
+        body = WellknownReceiptBody(
+            version=WELLKNOWN_RECEIPT_VERSION,
+            nonce=nonce if nonce is not None else uuid.uuid4().hex,
+            task=WellknownTask(
+                description=description,
+                capability=WELLKNOWN_CAPABILITY,
+                inputHash=record.input_hash,
+                outputHash=record.output_hash,
+            ),
+            requester=WellknownParty(agentId=requester_agent_id or wellknown_agent_id()),
+            provider=WellknownParty(agentId=provider_agent_id),
+            timeline=WellknownTimeline(
+                requestedAt=requested_at or completed_at,
+                acceptedAt=accepted_at or requested_at or completed_at,
+                completedAt=completed_at,
+            ),
+            outcome=wellknown_outcome(record.outcome),
+        ).model_dump(mode="json")
+        digest_hex = wellknown_v1_digest_hex(body)
+        signature = self._private_key.sign(digest_hex.encode("ascii"))
+        return {"body": body, "requesterSignature": b64url_nopad(signature)}
 
 
 class ReceiptStore:

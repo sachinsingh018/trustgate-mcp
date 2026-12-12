@@ -61,6 +61,7 @@ export interface CandidateServer {
 export interface ResolveResponse {
   query: string;
   candidates: CandidateServer[];
+  cached_snapshot?: boolean;
 }
 
 export interface ExecuteRequest {

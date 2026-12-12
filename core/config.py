@@ -56,6 +56,7 @@ class Settings:
     wellknown_base_url: str = field(
         default_factory=lambda: _env("WELLKNOWN_BASE_URL", "https://wellknown.network/api/v1")
     )
+    wellknown_agent_id: str = field(default_factory=lambda: _env("WELLKNOWN_AGENT_ID"))
     data_dir: Path = field(
         default_factory=lambda: Path(_env("TRUSTGATE_DATA_DIR") or (PROJECT_ROOT / "var"))
     )

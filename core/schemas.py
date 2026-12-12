@@ -51,6 +51,7 @@ class CandidateServer(StrictModel):
 class ResolveResponse(StrictModel):
     query: str
     candidates: list[CandidateServer]
+    cached_snapshot: bool = False
 
 
 class ExecuteRequest(StrictModel):

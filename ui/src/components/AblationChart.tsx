@@ -41,6 +41,13 @@ function policyLabel(name: string): string {
   return POLICY_LABELS[name] ?? name;
 }
 
+/** Short KPI card titles so the 3-up row never truncates; the full name stays in the tooltip. */
+const KPI_LABELS: Readonly<Record<string, string>> = {
+  "Cancellation-Free SquareCB": "SquareCB",
+  "Primal-Dual": "Primal-Dual",
+  "Static Lowest-Latency": "Static Fastest",
+};
+
 function policyColor(name: string): string {
   if (SQUARECB_PATTERN.test(name)) return EMERALD;
   if (/primal/i.test(name)) return AMBER;
@@ -166,7 +173,9 @@ function AblationBody({
             <li key={policy.name} className="min-w-0 rounded-md border border-ink-700 bg-ink-850 px-3 py-2">
               <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-ink-300">
                 <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} aria-hidden />
-                <span className="truncate" title={policyLabel(policy.name)}>{policyLabel(policy.name)}</span>
+                <span className="truncate" title={policy.name}>
+                  {KPI_LABELS[policy.name] ?? policyLabel(policy.name)}
+                </span>
               </div>
               <div className="font-mono text-lg font-semibold leading-6" style={{ color }}>
                 {final === null ? "n/a" : final.toFixed(2)}

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import shlex
+import uuid
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -17,9 +21,18 @@ from sandbox import (
     assert_no_secrets,
     get_runner,
 )
+from sandbox.boxlite import DEFAULT_BOXLITE_BASE_URL
 from sandbox.local import _sandbox_env
+from sandbox.sandcovery import DEFAULT_SANDCOVERY_BASE_URL, DEFAULT_SANDCOVERY_SLUG
 
-COMPLETED_REPLY = {"exit_code": 0, "stdout": '{"answer": 42}', "stderr": ""}
+COMPLETED_REPLY = {"exit_code": 0, "stdout": '{"answer": 42}', "stderr": "", "duration_ms": 12}
+SANDCOVERY_KEY = "fake-sandcovery-key"
+BOXLITE_KEY = "fake-boxlite-key"
+SANDCOVERY_BASE = "https://sandcovery.test/api/v1"
+BOXLITE_BASE = "https://boxlite.test"
+SBX_ID = "sbx_01JTEST"
+BOX_ID = "01HJK4TNRPQSXYZ8WM6NCVT9R5"
+PINNED_IP = "93.184.216.34"
 
 
 def _canary() -> str:
@@ -57,17 +70,102 @@ def local_runner() -> LocalRunner:
     return LocalRunner(use_docker=False)
 
 
-def _capture_transport(
-    reply: dict[str, object] | None = None,
-) -> tuple[httpx.MockTransport, list[httpx.Request]]:
-    captured: list[httpx.Request] = []
-    body = COMPLETED_REPLY if reply is None else reply
+Route = tuple[int, object] | Callable[[httpx.Request], httpx.Response]
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured.append(request)
-        return httpx.Response(200, json=body)
 
-    return httpx.MockTransport(handler), captured
+class _FakeCloud:
+    """Mock sandbox cloud keyed by (method, path); records every request."""
+
+    def __init__(self, routes: dict[tuple[str, str], Route]) -> None:
+        self.routes = routes
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        route = self.routes.get((request.method, request.url.path))
+        if route is None:
+            return httpx.Response(404, json={"error": "no route"})
+        if callable(route):
+            return route(request)
+        status, body = route
+        if body is None:
+            return httpx.Response(status)
+        return httpx.Response(status, json=body)
+
+    @property
+    def calls(self) -> list[tuple[str, str]]:
+        return [(request.method, request.url.path) for request in self.requests]
+
+    def json_body(self, index: int) -> dict[str, object]:
+        return json.loads(self.requests[index].content.decode("utf-8"))
+
+
+def _pinned(host: str) -> list[str]:
+    return [PINNED_IP]
+
+
+def _sandcovery_cloud(
+    exec_route: Route = (200, COMPLETED_REPLY),
+    *,
+    create_route: Route = (201, {"id": SBX_ID, "provider": "e2b", "status": "running"}),
+    delete_route: Route = (200, {"id": SBX_ID, "status": "destroyed"}),
+) -> _FakeCloud:
+    return _FakeCloud(
+        {
+            ("POST", "/api/v1/sandboxes"): create_route,
+            ("POST", f"/api/v1/sandboxes/{SBX_ID}/exec"): exec_route,
+            ("DELETE", f"/api/v1/sandboxes/{SBX_ID}"): delete_route,
+        }
+    )
+
+
+def _sandcovery(cloud: _FakeCloud, **kwargs: object) -> SandcoveryRunner:
+    return SandcoveryRunner(
+        api_key=SANDCOVERY_KEY,
+        base_url=SANDCOVERY_BASE,
+        slug=None,
+        transport=httpx.MockTransport(cloud),
+        resolver=_pinned,
+        **kwargs,
+    )
+
+
+def _boxlite_cloud(
+    exec_route: Route = (200, {**COMPLETED_REPLY, "stdout_truncated": False, "stderr_truncated": False}),
+    *,
+    prefix: str = "org-42",
+) -> _FakeCloud:
+    boxes = f"/v1/{prefix}/boxes" if prefix else "/v1/boxes"
+    return _FakeCloud(
+        {
+            ("GET", "/v1/me"): (
+                200,
+                {"sub": "sa_1", "principal_type": "service_account", "scopes": [], "path_prefix": prefix or None},
+            ),
+            ("POST", boxes): (201, {"box_id": BOX_ID, "status": "configured"}),
+            ("POST", f"{boxes}/{BOX_ID}/exec"): exec_route,
+            ("DELETE", f"{boxes}/{BOX_ID}"): (204, None),
+        }
+    )
+
+
+def _boxlite(cloud: _FakeCloud, **kwargs: object) -> BoxLiteRunner:
+    kwargs.setdefault("path_prefix", None)
+    return BoxLiteRunner(
+        api_key=BOXLITE_KEY,
+        base_url=BOXLITE_BASE,
+        transport=httpx.MockTransport(cloud),
+        resolver=_pinned,
+        **kwargs,
+    )
+
+
+def _stdin_from_command(command: str) -> object:
+    """Decode the base64 stdin payload embedded in a generated shell line."""
+
+    tokens = shlex.split(command)
+    assert tokens[:2] == ["printf", "%s"]
+    return json.loads(base64.b64decode(tokens[2]))
 
 
 def test_get_runner_selects_named_backend_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -286,64 +384,163 @@ def test_sandbox_spec_forbids_unknown_fields() -> None:
 
 @pytest.mark.parametrize("runner_type", [SandcoveryRunner, BoxLiteRunner])
 def test_remote_runner_unconfigured_fails_closed(runner_type: type) -> None:
-    runner = runner_type(api_key="", base_url="")
+    cloud = _FakeCloud({})
+    runner = runner_type(api_key="", transport=httpx.MockTransport(cloud), resolver=_pinned)
     result = runner.run(SandboxSpec(module="sandbox.replay"))
     assert result.ok is False
     assert result.error is not None and "not configured" in result.error
     assert result.stdout == ""
+    assert cloud.requests == []
 
 
-def test_remote_runner_reads_credentials_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SANDCOVERY_API_KEY", raising=False)
-    monkeypatch.delenv("SANDCOVERY_BASE_URL", raising=False)
-    assert SandcoveryRunner().configured is False
+def test_remote_runners_default_to_real_cloud_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "SANDCOVERY_API_KEY",
+        "SANDCOVERY_BASE_URL",
+        "SANDCOVERY_SLUG",
+        "BOXLITE_API_KEY",
+        "BOXLITE_BASE_URL",
+        "BOXLITE_REST_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    sandcovery = SandcoveryRunner()
+    assert sandcovery.configured is False
+    assert sandcovery.base_url == DEFAULT_SANDCOVERY_BASE_URL == "https://www.sandcovery.com/api/v1"
+    assert sandcovery.slug == DEFAULT_SANDCOVERY_SLUG == "sandcovery/2x4:cheapest"
+    boxlite = BoxLiteRunner()
+    assert boxlite.configured is False
+    assert boxlite.base_url == DEFAULT_BOXLITE_BASE_URL == "https://api.boxlite.ai"
 
-    monkeypatch.setenv("SANDCOVERY_API_KEY", "fake-sandcovery-key")
-    monkeypatch.setenv("SANDCOVERY_BASE_URL", "https://sandcovery.invalid/")
-    runner = SandcoveryRunner()
-    assert runner.configured is True
-    assert runner.endpoint == "https://sandcovery.invalid/run"
+    monkeypatch.setenv("SANDCOVERY_API_KEY", SANDCOVERY_KEY)
+    monkeypatch.setenv("SANDCOVERY_BASE_URL", "https://sandcovery.test/api/v1/")
+    monkeypatch.setenv("SANDCOVERY_SLUG", "boat/1x2")
+    sandcovery = SandcoveryRunner()
+    assert sandcovery.configured is True
+    assert sandcovery.base_url == "https://sandcovery.test/api/v1"
+    assert sandcovery.slug == "boat/1x2"
+
+    monkeypatch.setenv("BOXLITE_API_KEY", BOXLITE_KEY)
+    monkeypatch.setenv("BOXLITE_REST_URL", "https://rest.boxlite.test/v1")
+    assert BoxLiteRunner().base_url == "https://rest.boxlite.test"
+    monkeypatch.setenv("BOXLITE_BASE_URL", "https://boxlite.test/")
+    boxlite = BoxLiteRunner()
+    assert boxlite.configured is True
+    assert boxlite.base_url == "https://boxlite.test"
 
 
-def test_sandcovery_maps_response_and_requests_deny_all_egress() -> None:
-    transport, captured = _capture_transport()
-    api_key = "fake-sandcovery-key"
-    runner = SandcoveryRunner(
-        api_key=api_key,
-        base_url="https://sandcovery.invalid",
-        transport=transport,
-    )
-    result = runner.run(
-        SandboxSpec(module="sandbox.replay", stdin_json={"output": {"answer": 42}}, timeout_s=30)
+def test_sandcovery_create_exec_delete_lifecycle() -> None:
+    cloud = _sandcovery_cloud()
+    result = _sandcovery(cloud).run(
+        SandboxSpec(
+            module="sandbox.replay",
+            args=["--flag", "it's"],
+            stdin_json={"output": {"answer": 42}},
+            env={"TG_MODE": "clean"},
+            timeout_s=30,
+        )
     )
     assert result.ok is True
     assert result.backend == "sandcovery"
     assert result.exit_code == 0
     assert json.loads(result.stdout) == {"answer": 42}
-    assert len(captured) == 1
+    assert cloud.calls == [
+        ("POST", "/api/v1/sandboxes"),
+        ("POST", f"/api/v1/sandboxes/{SBX_ID}/exec"),
+        ("DELETE", f"/api/v1/sandboxes/{SBX_ID}"),
+    ]
+    for request in cloud.requests:
+        assert request.headers["authorization"] == f"Bearer {SANDCOVERY_KEY}"
+        assert request.headers["host"] == "sandcovery.test"
+        assert request.url.host == PINNED_IP
+        assert SANDCOVERY_KEY.encode() not in request.content
 
-    request = captured[0]
-    assert str(request.url) == "https://sandcovery.invalid/run"
-    assert request.headers["authorization"] == f"Bearer {api_key}"
-    raw_body = request.content.decode("utf-8")
-    assert api_key not in raw_body
-    payload = json.loads(raw_body)
-    assert payload["egress"] == "deny_all"
-    assert payload["module"] == "sandbox.replay"
-    assert payload["stdin_json"] == {"output": {"answer": 42}}
-    assert payload["env"] == {}
+    create = cloud.json_body(0)
+    assert create == {
+        "slug": DEFAULT_SANDCOVERY_SLUG,
+        "ttl_seconds": 60,
+        "egress": {"mode": "deny_all"},
+    }
+    assert uuid.UUID(cloud.requests[0].headers["idempotency-key"]).version == 4
+
+    exec_body = cloud.json_body(1)
+    assert exec_body["timeout_seconds"] == 30
+    assert exec_body["env"] == {"TG_MODE": "clean"}
+    command = exec_body["command"]
+    assert _stdin_from_command(command) == {"output": {"answer": 42}}
+    assert shlex.split(command.split("|")[-1]) == [
+        "python3",
+        "-m",
+        "sandbox.replay",
+        "--flag",
+        "it's",
+    ]
 
 
-def test_boxlite_declares_deny_all_network_and_host_proxy_injection() -> None:
-    transport, captured = _capture_transport()
-    api_key = "fake-boxlite-key"
-    canary = _canary()
-    runner = BoxLiteRunner(
-        api_key=api_key,
-        base_url="https://boxlite.invalid",
-        transport=transport,
+def test_sandcovery_exec_error_still_deletes_sandbox() -> None:
+    cloud = _sandcovery_cloud((502, {"error": "provider_error"}))
+    result = _sandcovery(cloud).run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is False
+    assert result.error == "sandcovery backend error: exec http 502"
+    assert cloud.calls[-1] == ("DELETE", f"/api/v1/sandboxes/{SBX_ID}")
+
+
+def test_sandcovery_create_failure_makes_no_further_calls() -> None:
+    cloud = _sandcovery_cloud(create_route=(503, {"error": "capacity"}))
+    result = _sandcovery(cloud).run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is False
+    assert result.error == "sandcovery backend error: create http 503"
+    assert cloud.calls == [("POST", "/api/v1/sandboxes")]
+
+
+def test_sandcovery_rejects_unsafe_sandbox_id_without_follow_up() -> None:
+    cloud = _sandcovery_cloud(create_route=(201, {"id": "../admin", "provider": "e2b"}))
+    result = _sandcovery(cloud).run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is False
+    assert result.error == "sandcovery backend error: create ValueError"
+    assert cloud.calls == [("POST", "/api/v1/sandboxes")]
+
+
+def test_sandcovery_cleanup_failure_fails_closed() -> None:
+    cloud = _sandcovery_cloud(delete_route=(500, {"error": "internal"}))
+    result = _sandcovery(cloud).run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is False
+    assert result.error == "sandcovery backend error: cleanup http 500"
+    assert json.loads(result.stdout) == {"answer": 42}
+
+
+def test_sandcovery_clips_oversized_output_and_deletes() -> None:
+    cloud = _sandcovery_cloud((200, {"exit_code": 0, "stdout": "x" * 100, "stderr": "", "duration_ms": 3}))
+    result = _sandcovery(cloud).run(
+        SandboxSpec(module="sandbox.replay", timeout_s=30, max_output_bytes=20)
     )
-    result = runner.run(
+    assert result.ok is False
+    assert result.truncated is True
+    assert result.error == "output_too_large"
+    assert result.stdout == "x" * 20
+    assert cloud.calls[-1][0] == "DELETE"
+
+
+def test_sandcovery_malformed_exec_reply_fails_closed() -> None:
+    cloud = _sandcovery_cloud((200, {"stdout": "hi"}))
+    result = _sandcovery(cloud).run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is False
+    assert result.error == "sandcovery backend error: exec ValueError"
+    assert cloud.calls[-1][0] == "DELETE"
+
+
+def test_sandcovery_maps_nonzero_exit() -> None:
+    cloud = _sandcovery_cloud((200, {"exit_code": 137, "stdout": "", "stderr": "killed", "duration_ms": 1}))
+    result = _sandcovery(cloud).run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is False
+    assert result.exit_code == 137
+    assert result.error == "exit 137"
+    assert result.stderr == "killed"
+
+
+def test_boxlite_v1_boxes_lifecycle_with_prefix_discovery() -> None:
+    cloud = _boxlite_cloud()
+    canary = _canary()
+    result = _boxlite(cloud).run(
         SandboxSpec(
             module="sandbox.replay",
             args=[canary],
@@ -354,102 +551,124 @@ def test_boxlite_declares_deny_all_network_and_host_proxy_injection() -> None:
     )
     assert result.ok is True
     assert result.backend == "boxlite"
-    assert len(captured) == 1
+    assert json.loads(result.stdout) == {"answer": 42}
+    assert cloud.calls == [
+        ("GET", "/v1/me"),
+        ("POST", "/v1/org-42/boxes"),
+        ("POST", f"/v1/org-42/boxes/{BOX_ID}/exec"),
+        ("DELETE", f"/v1/org-42/boxes/{BOX_ID}"),
+    ]
+    for request in cloud.requests:
+        assert request.headers["authorization"] == f"Bearer {BOXLITE_KEY}"
+        assert request.headers["host"] == "boxlite.test"
+        assert BOXLITE_KEY.encode() not in request.content
 
-    request = captured[0]
-    assert request.headers["authorization"] == f"Bearer {api_key}"
-    raw_body = request.content.decode("utf-8")
-    assert api_key not in raw_body
-    payload = json.loads(raw_body)
-    assert payload["vm"]["network"]["mode"] == "deny_all"
-    assert payload["secret_injection"] == {
-        "mode": "host_proxy",
-        "stage": "egress_proxy",
-        "headers": {},
-        "env": {},
+    create = cloud.json_body(1)
+    assert create == {
+        "image": "python:3.12-slim",
+        "cpus": 1,
+        "memory_mib": 256,
+        "network": {"outbound": {"mode": "disabled"}, "inbound": {"mode": "disabled"}},
     }
-    assert payload["exec"]["env"] == {"TG_CANARY": canary}
-    assert payload["exec"]["stdin_json"] == {"output": {"canary": canary}}
+    exec_body = cloud.json_body(2)
+    assert exec_body["command"] == "sh"
+    assert exec_body["args"][0] == "-c"
+    assert _stdin_from_command(exec_body["args"][1]) == {"output": {"canary": canary}}
+    assert exec_body["sync"] is True
+    assert exec_body["timeout_seconds"] == 30
+    assert exec_body["env"] == {"TG_CANARY": canary}
+    assert cloud.requests[3].url.params["force"] == "true"
+
+
+def test_boxlite_explicit_prefix_skips_principal_lookup() -> None:
+    cloud = _boxlite_cloud(prefix="acme/team-1")
+    result = _boxlite(cloud, path_prefix="acme/team-1").run(
+        SandboxSpec(module="sandbox.replay", timeout_s=30)
+    )
+    assert result.ok is True
+    assert cloud.calls[0] == ("POST", "/v1/acme/team-1/boxes")
+    assert ("GET", "/v1/me") not in cloud.calls
+
+
+def test_boxlite_null_principal_prefix_uses_unprefixed_boxes() -> None:
+    cloud = _boxlite_cloud(prefix="")
+    result = _boxlite(cloud).run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is True
+    assert cloud.calls[:2] == [("GET", "/v1/me"), ("POST", "/v1/boxes")]
+
+
+def test_boxlite_rejects_traversal_prefix_before_create() -> None:
+    cloud = _boxlite_cloud()
+    result = _boxlite(cloud, path_prefix="../admin").run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is False
+    assert result.error == "boxlite backend error: create ValueError"
+    assert cloud.requests == []
+
+
+def test_boxlite_sync_timeout_maps_to_timed_out_and_deletes() -> None:
+    cloud = _boxlite_cloud((408, {"message": "execution timed out"}))
+    result = _boxlite(cloud).run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is False
+    assert result.timed_out is True
+    assert result.error == "timeout"
+    assert cloud.calls[-1][0] == "DELETE"
+
+
+def test_boxlite_truncated_stream_fails_closed() -> None:
+    cloud = _boxlite_cloud(
+        (200, {"exit_code": 0, "stdout": "partial", "stderr": "", "stdout_truncated": True, "stderr_truncated": False})
+    )
+    result = _boxlite(cloud).run(SandboxSpec(module="sandbox.replay", timeout_s=30))
+    assert result.ok is False
+    assert result.truncated is True
+    assert result.error == "output_too_large"
 
 
 def test_remote_transport_error_fails_closed_without_leaking_key() -> None:
-    api_key = "fake-boxlite-key"
-
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")
 
     runner = BoxLiteRunner(
-        api_key=api_key,
-        base_url="https://boxlite.invalid",
+        api_key=BOXLITE_KEY,
+        base_url=BOXLITE_BASE,
         transport=httpx.MockTransport(handler),
+        resolver=_pinned,
     )
     result = runner.run(SandboxSpec(module="sandbox.replay", timeout_s=30))
     assert result.ok is False
-    assert result.error is not None
-    assert "backend error" in result.error
-    assert "ConnectError" in result.error
-    assert api_key not in result.error
-    assert api_key not in result.stdout
-    assert api_key not in result.stderr
+    assert result.error == "boxlite backend error: create EgressError(ConnectError)"
+    assert BOXLITE_KEY not in result.error + result.stdout + result.stderr
 
 
-def test_remote_malformed_reply_fails_closed() -> None:
-    transport, _captured = _capture_transport({"stdout": "hi"})
+def test_remote_runner_blocks_ssrf_before_any_request() -> None:
+    cloud = _sandcovery_cloud()
     runner = SandcoveryRunner(
-        api_key="fake-sandcovery-key",
-        base_url="https://sandcovery.invalid",
-        transport=transport,
+        api_key=SANDCOVERY_KEY,
+        base_url=SANDCOVERY_BASE,
+        transport=httpx.MockTransport(cloud),
+        resolver=lambda host: ["169.254.169.254"],
     )
     result = runner.run(SandboxSpec(module="sandbox.replay", timeout_s=30))
     assert result.ok is False
-    assert result.error is not None and "backend error" in result.error
-    assert "ValueError" in result.error
+    assert result.error is not None and result.error.startswith("sandcovery backend error: create SSRFBlocked")
+    assert cloud.requests == []
 
 
-def test_remote_maps_nonzero_exit_and_timeout() -> None:
-    exit_transport, _ = _capture_transport(
-        {"exit_code": 3, "stdout": "", "stderr": "boom"}
+def test_remote_runner_rejects_non_posix_env_name_before_any_request() -> None:
+    cloud = _sandcovery_cloud()
+    result = _sandcovery(cloud).run(
+        SandboxSpec(module="sandbox.replay", env={"BAD-NAME": "x"}, timeout_s=30)
     )
-    exit_runner = SandcoveryRunner(
-        api_key="fake-sandcovery-key",
-        base_url="https://sandcovery.invalid",
-        transport=exit_transport,
-    )
-    exit_result = exit_runner.run(SandboxSpec(module="sandbox.replay", timeout_s=30))
-    assert exit_result.ok is False
-    assert exit_result.exit_code == 3
-    assert exit_result.error == "exit 3"
-    assert exit_result.stderr == "boom"
-
-    timeout_transport, _ = _capture_transport(
-        {"exit_code": 124, "stdout": "", "stderr": "", "timed_out": True}
-    )
-    timeout_runner = BoxLiteRunner(
-        api_key="fake-boxlite-key",
-        base_url="https://boxlite.invalid",
-        transport=timeout_transport,
-    )
-    timeout_result = timeout_runner.run(SandboxSpec(module="sandbox.replay", timeout_s=30))
-    assert timeout_result.ok is False
-    assert timeout_result.timed_out is True
-    assert timeout_result.error == "timeout"
+    assert result.ok is False
+    assert result.error == "sandcovery payload error: ValueError"
+    assert cloud.requests == []
 
 
 def test_remote_runner_refuses_secrets_before_any_request() -> None:
-    called: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        called.append(request)
-        return httpx.Response(200, json=COMPLETED_REPLY)
-
-    runner = SandcoveryRunner(
-        api_key="fake-sandcovery-key",
-        base_url="https://sandcovery.invalid",
-        transport=httpx.MockTransport(handler),
-    )
-    result = runner.run(
+    cloud = _sandcovery_cloud()
+    result = _sandcovery(cloud).run(
         SandboxSpec(module="sandbox.replay", env={"OPENAI_KEY": "dummyvalue"})
     )
     assert result.ok is False
     assert result.error == "secret_in_sandbox"
-    assert called == []
+    assert cloud.requests == []
