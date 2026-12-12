@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -404,6 +404,12 @@ def create_app(
             public_key_b64=gateway.signer.public_key_b64,
             version=VERSION,
         )
+
+    @app.get("/robots.txt", include_in_schema=False)
+    def robots() -> PlainTextResponse:
+        # Wellknown honors robots.txt when it probes registered endpoints; a blanket Disallow
+        # (the free-host default) makes a live service look unreachable in the index.
+        return PlainTextResponse("User-agent: *\nAllow: /\n")
 
     log_path = DIRECTION_LOG_DEFAULT if direction_log_path is None else direction_log_path
 

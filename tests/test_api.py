@@ -1307,3 +1307,9 @@ def test_eval_worker_count_env_override(monkeypatch) -> None:
     assert _worker_count() == 8
     monkeypatch.setenv("TRUSTGATE_EVAL_WORKERS", "junk")
     assert 1 <= _worker_count() <= 8
+
+
+def test_robots_txt_allows_crawlers_so_wellknown_can_probe(client: TestClient) -> None:
+    reply = client.get("/robots.txt")
+    assert reply.status_code == 200
+    assert reply.text.splitlines() == ["User-agent: *", "Allow: /"]
