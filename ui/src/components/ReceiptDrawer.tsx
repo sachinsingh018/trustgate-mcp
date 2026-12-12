@@ -21,18 +21,26 @@ interface ReceiptDrawerProps {
   onClose: () => void;
   /** Execution response that produced the receipt; adds the latency waterfall and vault trace. */
   execution?: ExecuteResponse;
+  /**
+   * Recorded example receipt and the server's answer at recording time. Shown instead of fetching,
+   * because this server may not hold that receipt; the browser signature check still runs live.
+   */
+  recorded?: { receipt: ReceiptRecord; verification: ReceiptVerifyResponse };
 }
 
 const COPY_FEEDBACK_MS = 2000;
 
 /** Modal drawer that fetches a signed receipt, asks the server to verify it, and re-verifies it in the browser. Render outside Panel (backdrop-blur traps fixed children). */
-export default function ReceiptDrawer({ receiptId, onClose, execution }: ReceiptDrawerProps) {
-  const [state, setState] = useState<ReceiptState>({ status: "loading" });
+export default function ReceiptDrawer({ receiptId, onClose, execution, recorded }: ReceiptDrawerProps) {
+  const [state, setState] = useState<ReceiptState>(
+    recorded ? { status: "ready", ...recorded } : { status: "loading" },
+  );
   const [attempt, setAttempt] = useState(0);
   const { dialogRef, closeRef } = useDrawer(onClose);
 
   // Re-runs on receipt change and on retry; the cancelled flag drops responses for a receipt no longer shown.
   useEffect(() => {
+    if (recorded) return;
     let cancelled = false;
     setState((prev) => (prev.status === "loading" ? prev : { status: "loading" }));
     Promise.all([api.getReceipt(receiptId), api.verifyReceipt(receiptId)])
@@ -45,7 +53,7 @@ export default function ReceiptDrawer({ receiptId, onClose, execution }: Receipt
     return () => {
       cancelled = true;
     };
-  }, [receiptId, attempt]);
+  }, [receiptId, attempt, recorded]);
 
   return (
     <div
@@ -78,6 +86,12 @@ export default function ReceiptDrawer({ receiptId, onClose, execution }: Receipt
           </button>
         </header>
         <div className="flex-1 space-y-5 p-5">
+          {recorded ? (
+            <p className="rounded-lg border border-signal/35 bg-signal/[.07] px-3 py-2 text-[13px] leading-5 text-ink-200">
+              Recorded example. The two server checks below were captured when this run was recorded; the
+              browser check runs now on these exact bytes.
+            </p>
+          ) : null}
           <ReceiptBody
             state={state}
             execution={execution}

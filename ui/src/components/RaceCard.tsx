@@ -2,9 +2,10 @@ import { useState } from "react";
 import { api, type RaceMode, type RaceResponse, type RaceTrack } from "../api";
 import { interruption, sandboxLabel, useDemoRun } from "./DemoRun";
 import {
-  Badge, Button, DECISION_LABEL, ErrorBanner, formatMs, Hash, Panel, SectionLabel,
+  Badge, Button, DECISION_LABEL, ErrorBanner, ExampleNotice, formatMs, Hash, Panel, SectionLabel,
   SegmentedControl, Stat, type SegmentOption,
 } from "./ui";
+import { EXAMPLE_RACE, EXAMPLE_RACE_BACKEND, EXAMPLE_RECORDED_AT } from "../lib/exampleRuns";
 
 const MODES: readonly SegmentOption<RaceMode>[] = [
   { value: "canary_exfil", label: "Secret leak" },
@@ -20,6 +21,8 @@ export default function RaceCard({ backend, onLedgerChange }: { backend?: string
     ?? (race?.trustgate.decision === "pause_for_review" && !race.trustgate.receipt_id
       ? "The gateway held the call without returning a receipt." : null);
   const start = () => run(async (signal) => ({ race: await api.runRace(mode, signal), backend }));
+  // Before the first live race, show the recorded one for the same scenario, clearly labelled.
+  const example = !result && !busy && !feedback && mode === EXAMPLE_RACE.mode ? EXAMPLE_RACE : null;
 
   return (
     <Panel
@@ -39,9 +42,13 @@ export default function RaceCard({ backend, onLedgerChange }: { backend?: string
       <div className="flex flex-col gap-4">
         {feedback}
         {issue && <ErrorBanner message={`${issue} Retry to start a new race.`} onRetry={start} />}
+        {example ? <ExampleNotice action="Run race" recordedAt={EXAMPLE_RECORDED_AT} /> : null}
         <div className="grid gap-5 md:grid-cols-2" aria-live="polite">
-          <TrackCard raw track={race?.unprotected} />
-          <TrackCard track={race?.trustgate} backend={result ? result.backend : backend} />
+          <TrackCard raw track={race?.unprotected ?? example?.unprotected} />
+          <TrackCard
+            track={race?.trustgate ?? example?.trustgate}
+            backend={result ? result.backend : example ? EXAMPLE_RACE_BACKEND : backend}
+          />
         </div>
         {race && (
           <div className="space-y-2 border-t border-ink-700 pt-4">

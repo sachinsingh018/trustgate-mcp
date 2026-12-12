@@ -45,8 +45,8 @@ const TABS: readonly TabDef[] = [
 ];
 
 const DEMO_MODES: readonly SegmentOption<DemoMode>[] = [
-  { value: "single", label: "Single Attack" },
   { value: "race", label: "Unprotected vs. TrustGate Race" },
+  { value: "single", label: "Single Attack" },
   { value: "trifecta", label: "Lethal Trifecta Chain" },
 ];
 
@@ -71,7 +71,8 @@ export default function App() {
 function Shell() {
   const { token } = useAuth();
   const [ledgerTick, setLedgerTick] = useState(0);
-  const [demoMode, setDemoMode] = useState<DemoMode>("single");
+  // The race tells the whole story in one picture, so it is the first thing a visitor sees.
+  const [demoMode, setDemoMode] = useState<DemoMode>("race");
   const [activeTab, setActiveTabState] = useState<WorkspaceTab>(tabFromHash);
   // Keep the tab in the URL hash so links and reloads land on the same section.
   const setActiveTab = useCallback((tab: WorkspaceTab) => {

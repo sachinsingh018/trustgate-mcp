@@ -143,6 +143,16 @@ export function Button(props: {
   );
 }
 
+/** Banner over a recorded run so it is never mistaken for a live result. */
+export function ExampleNotice({ action, recordedAt }: { action: string; recordedAt: string }) {
+  return (
+    <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg border border-signal/35 bg-signal/[.07] px-3 py-2 text-[13px] leading-5 text-ink-200">
+      <span className="font-semibold text-signal">Example run, press {action} to do it live.</span>
+      <span className="text-xs text-ink-400">Recorded from the live API on {recordedAt}.</span>
+    </p>
+  );
+}
+
 export function Spinner() {
   return (
     <span

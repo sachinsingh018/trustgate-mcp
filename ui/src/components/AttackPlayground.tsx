@@ -6,6 +6,8 @@ import {
   type Decision,
   type EvilMode,
   type ExecuteResponse,
+  type ReceiptRecord,
+  type ReceiptVerifyResponse,
 } from "../api";
 import {
   Badge,
@@ -13,6 +15,7 @@ import {
   DECISION_LABEL,
   DECISION_TONE,
   ErrorBanner,
+  ExampleNotice,
   FindingBadge,
   Hash,
   Panel,
@@ -24,6 +27,13 @@ import { interruption, sandboxLabel, useDemoRun } from "./DemoRun";
 import ReceiptDrawer from "./ReceiptDrawer";
 import LatencyWaterfall from "./LatencyWaterfall";
 import VaultTracePanel from "./VaultTracePanel";
+import {
+  EXAMPLE_EXECUTION,
+  EXAMPLE_MODE,
+  EXAMPLE_RECEIPT,
+  EXAMPLE_RECEIPT_VERIFICATION,
+  EXAMPLE_RECORDED_AT,
+} from "../lib/exampleRuns";
 
 const MODE_INFO: Record<EvilMode, { label: string; blurb: string }> = {
   clean: { label: "Clean lookup", blurb: "A normal, honest tool call" },
@@ -74,7 +84,18 @@ interface Shot {
 interface VerifyTarget {
   receiptId: string;
   execution: ExecuteResponse;
+  /** Set for the recorded example: the drawer shows these instead of fetching from this server. */
+  recorded?: { receipt: ReceiptRecord; verification: ReceiptVerifyResponse };
 }
+
+const EXAMPLE_SHOT: Shot = {
+  at: 0,
+  mode: EXAMPLE_MODE,
+  // Server-side total; a live run shows the round trip measured in this browser instead.
+  elapsedMs: Math.round(EXAMPLE_EXECUTION.stage_timings_ms?.total_ms ?? 0),
+  response: EXAMPLE_EXECUTION,
+};
+const EXAMPLE_RECORDED = { receipt: EXAMPLE_RECEIPT, verification: EXAMPLE_RECEIPT_VERIFICATION };
 
 interface SweepRow {
   mode: EvilMode;
@@ -99,7 +120,8 @@ export default function AttackPlayground({
   onOpenQueue?: () => void;
   className?: string;
 }) {
-  const [active, setActive] = useState<EvilMode>("clean");
+  // Start on the recorded example's scenario, so pressing Run repeats it live.
+  const [active, setActive] = useState<EvilMode>(EXAMPLE_MODE);
   const { run, reset, busy, result: shot, feedback } = useDemoRun<Shot | null>(onLedgerChange);
   const [sweepRows, setSweepRows] = useState<SweepRow[]>([]);
   const [verifyTarget, setVerifyTarget] = useState<VerifyTarget | null>(null);
@@ -213,12 +235,23 @@ export default function AttackPlayground({
             />
           ) : sweepRows.length ? (
             <Scoreboard rows={sweepRows} busy={busy} />
-          ) : !feedback ? (
+          ) : feedback ? null : active !== EXAMPLE_MODE ? (
             <div className="flex min-h-32 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-ink-600 bg-ink-950/50 px-4 py-6 text-center">
-              <span className="text-sm font-medium text-ink-200">Awaiting a tool call</span>
-              <span className="text-xs text-ink-400">Start with Clean lookup, then compare it with Rug pull.</span>
+              <span className="text-sm font-medium text-ink-200">Ready to send {MODE_INFO[active].label}</span>
+              <span className="text-xs text-ink-400">Press Run Scenario to send this call through TrustGate.</span>
             </div>
-          ) : null}
+          ) : (
+            <div className="flex flex-col gap-3">
+              <ExampleNotice action="Run Scenario" recordedAt={EXAMPLE_RECORDED_AT} />
+              <Verdict
+                shot={EXAMPLE_SHOT}
+                example
+                onVerify={(receiptId, execution) =>
+                  setVerifyTarget({ receiptId, execution, recorded: EXAMPLE_RECORDED })
+                }
+              />
+            </div>
+          )}
         </div>
       </Panel>
       {verifyTarget !== null ? (
@@ -226,6 +259,7 @@ export default function AttackPlayground({
           key={verifyTarget.receiptId}
           receiptId={verifyTarget.receiptId}
           execution={verifyTarget.execution}
+          recorded={verifyTarget.recorded}
           onClose={closeVerify}
         />
       ) : null}
@@ -235,10 +269,13 @@ export default function AttackPlayground({
 
 function Verdict({
   shot,
+  example = false,
   onOpenQueue,
   onVerify,
 }: {
   shot: Shot;
+  /** Recorded run: no live announcement and no link to a queue case that may not exist on this server. */
+  example?: boolean;
   onOpenQueue?: () => void;
   onVerify: (receiptId: string, execution: ExecuteResponse) => void;
 }) {
@@ -249,7 +286,11 @@ function Verdict({
 
   return (
     <div className="flex flex-col gap-5">
-      <div className={`tg-verdict-in rounded-xl border p-5 ${toneClasses(tone)}`} role="status" aria-live="polite">
+      <div
+        className={`tg-verdict-in rounded-xl border p-5 ${toneClasses(tone)}`}
+        role={example ? undefined : "status"}
+        aria-live={example ? undefined : "polite"}
+      >
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
           <span className={`text-4xl font-black tracking-tight ${TONE_TEXT[tone]}`}>{VERDICT_WORD[r.decision]}</span>
           <span className="text-xs text-ink-300">
@@ -273,7 +314,7 @@ function Verdict({
         ) : null}
       </div>
 
-      {r.case_id ? (
+      {r.case_id && !example ? (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-pause/30 bg-pause/5 px-4 py-3 text-[13px]">
           <span className="text-ink-200">Held for human review in the four-eyes queue.</span>
           {onOpenQueue ? (
