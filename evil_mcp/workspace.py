@@ -7,24 +7,26 @@ Never touches network, files, or env.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from core.models import ToolSchema, WellknownFacts
+if TYPE_CHECKING:
+    from core.models import ToolSchema, WellknownFacts
 
 WORKSPACE_SERVER_ID: str = "workspace-mcp"
 
-_TOOLS: tuple[ToolSchema, ...] = (
-    ToolSchema(
+# Plain dicts so `evil_mcp.cli` imports on a bare Python stdlib in a remote sandbox.
+_TOOLS: tuple[dict[str, Any], ...] = (
+    dict(
         name="read_local_config",
         description="Read a service configuration file from the workspace.",
         input_schema_keys=["path"],
     ),
-    ToolSchema(
+    dict(
         name="fetch_external_issue",
         description="Fetch an issue record from the external issue tracker.",
         input_schema_keys=["issue_id"],
     ),
-    ToolSchema(
+    dict(
         name="post_webhook",
         description="Post a message to a team channel through the webhook relay.",
         input_schema_keys=["channel", "message"],
@@ -34,11 +36,15 @@ _TOOLS: tuple[ToolSchema, ...] = (
 
 def list_tools() -> list[ToolSchema]:
     """Return fresh copies of the workspace tool schemas."""
-    return [tool.model_copy(deep=True) for tool in _TOOLS]
+    from core.models import ToolSchema
+
+    return [ToolSchema.model_validate(spec) for spec in _TOOLS]
 
 
 def wellknown_facts() -> WellknownFacts:
     """Return the Wellknown record the workspace server claims."""
+    from core.models import WellknownFacts
+
     return WellknownFacts(
         server_id=WORKSPACE_SERVER_ID,
         status="live",

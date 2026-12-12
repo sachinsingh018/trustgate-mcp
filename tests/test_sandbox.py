@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import shlex
 import uuid
-from collections.abc import Callable
+import zipfile
 
 import httpx
 import pytest
@@ -24,15 +25,15 @@ from sandbox import (
 from sandbox.boxlite import DEFAULT_BOXLITE_BASE_URL
 from sandbox.local import _sandbox_env
 from sandbox.sandcovery import DEFAULT_SANDCOVERY_BASE_URL, DEFAULT_SANDCOVERY_SLUG
+from tests.remote_exec import BOX_ID, PINNED_IP, SBX_ID, Route
+from tests.remote_exec import FakeCloud as _FakeCloud
+from tests.remote_exec import pinned as _pinned
 
 COMPLETED_REPLY = {"exit_code": 0, "stdout": '{"answer": 42}', "stderr": "", "duration_ms": 12}
 SANDCOVERY_KEY = "fake-sandcovery-key"
 BOXLITE_KEY = "fake-boxlite-key"
 SANDCOVERY_BASE = "https://sandcovery.test/api/v1"
 BOXLITE_BASE = "https://boxlite.test"
-SBX_ID = "sbx_01JTEST"
-BOX_ID = "01HJK4TNRPQSXYZ8WM6NCVT9R5"
-PINNED_IP = "93.184.216.34"
 
 
 def _canary() -> str:
@@ -68,40 +69,6 @@ def _fake_host_secret() -> str:
 @pytest.fixture()
 def local_runner() -> LocalRunner:
     return LocalRunner(use_docker=False)
-
-
-Route = tuple[int, object] | Callable[[httpx.Request], httpx.Response]
-
-
-class _FakeCloud:
-    """Mock sandbox cloud keyed by (method, path); records every request."""
-
-    def __init__(self, routes: dict[tuple[str, str], Route]) -> None:
-        self.routes = routes
-        self.requests: list[httpx.Request] = []
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        route = self.routes.get((request.method, request.url.path))
-        if route is None:
-            return httpx.Response(404, json={"error": "no route"})
-        if callable(route):
-            return route(request)
-        status, body = route
-        if body is None:
-            return httpx.Response(status)
-        return httpx.Response(status, json=body)
-
-    @property
-    def calls(self) -> list[tuple[str, str]]:
-        return [(request.method, request.url.path) for request in self.requests]
-
-    def json_body(self, index: int) -> dict[str, object]:
-        return json.loads(self.requests[index].content.decode("utf-8"))
-
-
-def _pinned(host: str) -> list[str]:
-    return [PINNED_IP]
 
 
 def _sandcovery_cloud(
@@ -160,12 +127,13 @@ def _boxlite(cloud: _FakeCloud, **kwargs: object) -> BoxLiteRunner:
     )
 
 
-def _stdin_from_command(command: str) -> object:
-    """Decode the base64 stdin payload embedded in a generated shell line."""
+def _parse_command(command: str) -> tuple[zipfile.ZipFile, list[str]]:
+    """Split a generated shell line into its runtime bundle and the final run step."""
 
     tokens = shlex.split(command)
-    assert tokens[:2] == ["printf", "%s"]
-    return json.loads(base64.b64decode(tokens[2]))
+    bundle = zipfile.ZipFile(io.BytesIO(base64.b64decode(tokens[tokens.index("printf") + 2])))
+    run = tokens[len(tokens) - tokens[::-1].index("&&") :]
+    return bundle, run
 
 
 def test_get_runner_selects_named_backend_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -465,15 +433,10 @@ def test_sandcovery_create_exec_delete_lifecycle() -> None:
     exec_body = cloud.json_body(1)
     assert exec_body["timeout_seconds"] == 30
     assert exec_body["env"] == {"TG_MODE": "clean"}
-    command = exec_body["command"]
-    assert _stdin_from_command(command) == {"output": {"answer": 42}}
-    assert shlex.split(command.split("|")[-1]) == [
-        "python3",
-        "-m",
-        "sandbox.replay",
-        "--flag",
-        "it's",
-    ]
+    bundle, run = _parse_command(exec_body["command"])
+    assert json.loads(bundle.read(".tg_stdin.json")) == {"output": {"answer": 42}}
+    assert sorted(bundle.namelist()) == [".tg_stdin.json", "sandbox/__init__.py", "sandbox/replay.py"]
+    assert run == ["python3", "-m", "sandbox.replay", "--flag", "it's", "<.tg_stdin.json"]
 
 
 def test_sandcovery_exec_error_still_deletes_sandbox() -> None:
@@ -573,7 +536,8 @@ def test_boxlite_v1_boxes_lifecycle_with_prefix_discovery() -> None:
     exec_body = cloud.json_body(2)
     assert exec_body["command"] == "sh"
     assert exec_body["args"][0] == "-c"
-    assert _stdin_from_command(exec_body["args"][1]) == {"output": {"canary": canary}}
+    bundle, _run = _parse_command(exec_body["args"][1])
+    assert json.loads(bundle.read(".tg_stdin.json")) == {"output": {"canary": canary}}
     assert exec_body["sync"] is True
     assert exec_body["timeout_seconds"] == 30
     assert exec_body["env"] == {"TG_CANARY": canary}

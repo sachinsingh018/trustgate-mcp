@@ -4,18 +4,16 @@ Every remote call goes through `core.egress.EgressProxy`: DNS is pinned and
 SSRF checked, the API key is bound to the configured https origin inside a
 host-side `SecretVault`, and the bearer header is attached only by the proxy.
 A remote run is always create, exec, then delete; delete runs in `finally` so
-a failed exec never leaks a billed sandbox.
+a failed exec never leaks a billed sandbox. The exec command ships only the
+allowlisted runtime from `sandbox.remote_runtime`.
 """
 
 from __future__ import annotations
 
-import base64
-import json
 import logging
 import math
 import os
 import re
-import shlex
 import time
 import uuid
 from collections.abc import Callable
@@ -27,6 +25,7 @@ from core.egress import EgressError, EgressProxy
 from core.ssrf import SSRFBlocked, system_resolver
 from core.vault import SecretVault, origin_of_url
 from sandbox.base import SandboxResult, SandboxRunner, SandboxSpec
+from sandbox.remote_runtime import bootstrap_command
 
 __all__ = ["SandcoveryRunner", "DEFAULT_SANDCOVERY_BASE_URL", "DEFAULT_SANDCOVERY_SLUG"]
 
@@ -89,24 +88,6 @@ def validated_env(spec: SandboxSpec) -> dict[str, str]:
     return dict(spec.env)
 
 
-def shell_command(spec: SandboxSpec) -> str:
-    """POSIX shell line that runs `python3 -m <module> <args>` with stdin_json on stdin.
-
-    The JSON payload is base64 encoded so no byte of it is ever parsed by the
-    shell; every other token is `shlex.quote`d.
-    """
-
-    command = " ".join(shlex.quote(part) for part in ("python3", "-m", spec.module, *spec.args))
-    if spec.stdin_json is None:
-        return f"{command} </dev/null"
-    payload = base64.b64encode(json.dumps(spec.stdin_json).encode("utf-8")).decode("ascii")
-    return f"printf %s {shlex.quote(payload)} | base64 -d | {command}"
-
-
-class _CleanupFailed(Exception):
-    """Raised internally when the remote sandbox could not be deleted."""
-
-
 class _RemoteRunner(SandboxRunner):
     """Shared create, exec, delete lifecycle over the DNS-pinned egress proxy.
 
@@ -156,8 +137,10 @@ class _RemoteRunner(SandboxRunner):
         """Create the remote sandbox and return its resource URL (validated id embedded)."""
         raise NotImplementedError
 
-    def _exec(self, proxy: EgressProxy, resource_url: str, spec: SandboxSpec) -> dict[str, Any]:
-        """Run the spec and return `exit_code`, `stdout`, `stderr` (+ optional flags)."""
+    def _exec(
+        self, proxy: EgressProxy, resource_url: str, spec: SandboxSpec, command: str
+    ) -> dict[str, Any]:
+        """Run `command` and return `exit_code`, `stdout`, `stderr` (+ optional flags)."""
         raise NotImplementedError
 
     def _delete(self, proxy: EgressProxy, resource_url: str) -> None:
@@ -223,7 +206,7 @@ class _RemoteRunner(SandboxRunner):
             )
         try:
             validated_env(spec)
-            shell_command(spec)
+            command = bootstrap_command(spec)
             proxy = self._proxy(spec)
         except Exception as exc:
             return self._result(
@@ -232,9 +215,11 @@ class _RemoteRunner(SandboxRunner):
                 error=f"{self.name} payload error: {type(exc).__name__}",
             )
         with proxy:
-            return self._lifecycle(proxy, spec, started)
+            return self._lifecycle(proxy, spec, command, started)
 
-    def _lifecycle(self, proxy: EgressProxy, spec: SandboxSpec, started: float) -> SandboxResult:
+    def _lifecycle(
+        self, proxy: EgressProxy, spec: SandboxSpec, command: str, started: float
+    ) -> SandboxResult:
         resource_url: str | None = None
         stage = "create"
         result: SandboxResult
@@ -242,7 +227,7 @@ class _RemoteRunner(SandboxRunner):
         try:
             resource_url = self._create(proxy, spec)
             stage = "exec"
-            data = self._exec(proxy, resource_url, spec)
+            data = self._exec(proxy, resource_url, spec, command)
             if not isinstance(data, dict):
                 raise ValueError("exec reply is not a JSON object")
             result = self._map_exec(spec, data, started)
@@ -371,9 +356,9 @@ class SandcoveryRunner(_RemoteRunner):
             "egress": {"mode": "deny_all"},
         }
 
-    def exec_body(self, spec: SandboxSpec) -> dict[str, Any]:
+    def exec_body(self, spec: SandboxSpec, command: str) -> dict[str, Any]:
         body: dict[str, Any] = {
-            "command": shell_command(spec),
+            "command": command,
             "timeout_seconds": max(1, math.ceil(spec.timeout_s)),
         }
         env = validated_env(spec)
@@ -398,12 +383,14 @@ class SandcoveryRunner(_RemoteRunner):
         _log.info("sandcovery sandbox %s routed to provider %s", sandbox_id, provider or "pending")
         return f"{self.base_url}/sandboxes/{sandbox_id}"
 
-    def _exec(self, proxy: EgressProxy, sandbox_url: str, spec: SandboxSpec) -> dict[str, Any]:
+    def _exec(
+        self, proxy: EgressProxy, sandbox_url: str, spec: SandboxSpec, command: str
+    ) -> dict[str, Any]:
         return self._call(
             proxy,
             "POST",
             f"{sandbox_url}/exec",
-            body=self.exec_body(spec),
+            body=self.exec_body(spec, command),
             timeout=self._exec_timeout(spec),
         )
 

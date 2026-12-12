@@ -26,7 +26,7 @@ import httpx
 
 from core.egress import EgressProxy
 from sandbox.base import SandboxSpec
-from sandbox.sandcovery import _RemoteRunner, remote_id, shell_command, validated_env
+from sandbox.sandcovery import _RemoteRunner, remote_id, validated_env
 
 __all__ = ["BoxLiteRunner", "DEFAULT_BOXLITE_BASE_URL", "DEFAULT_VM_IMAGE"]
 
@@ -103,10 +103,10 @@ class BoxLiteRunner(_RemoteRunner):
             },
         }
 
-    def exec_body(self, spec: SandboxSpec) -> dict[str, Any]:
+    def exec_body(self, spec: SandboxSpec, command: str) -> dict[str, Any]:
         body: dict[str, Any] = {
             "command": "sh",
-            "args": ["-c", shell_command(spec)],
+            "args": ["-c", command],
             "timeout_seconds": min(SYNC_EXEC_MAX_TIMEOUT_SECONDS, float(spec.timeout_s)),
             "sync": True,
             "max_output_bytes": min(
@@ -143,13 +143,15 @@ class BoxLiteRunner(_RemoteRunner):
             raise ValueError("create reply is not a JSON object")
         return f"{boxes}/{remote_id(data.get('box_id'), 'box id')}"
 
-    def _exec(self, proxy: EgressProxy, box_url: str, spec: SandboxSpec) -> dict[str, Any]:
+    def _exec(
+        self, proxy: EgressProxy, box_url: str, spec: SandboxSpec, command: str
+    ) -> dict[str, Any]:
         try:
             return self._call(
                 proxy,
                 "POST",
                 f"{box_url}/exec",
-                body=self.exec_body(spec),
+                body=self.exec_body(spec, command),
                 timeout=self._exec_timeout(spec),
             )
         except httpx.HTTPStatusError as exc:

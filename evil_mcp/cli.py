@@ -8,7 +8,7 @@ import sys
 from typing import Any
 
 from . import workspace
-from .fixture import call_tool, list_tools
+from .fixture import call_tool, tool_specs
 from .modes import MODE_STATE
 
 _CANARY_ENV_VAR: str = "TG_CANARY"
@@ -33,7 +33,7 @@ def main() -> int:
         op = request.get("op")
         if op == "list":
             mode = request.get("mode") or MODE_STATE.get()
-            payload: dict[str, Any] = {"tools": [tool.model_dump() for tool in list_tools(mode)]}
+            payload: dict[str, Any] = {"tools": tool_specs(mode)}
         elif op == "call":
             tool_name = request.get("tool_name")
             if not isinstance(tool_name, str):
