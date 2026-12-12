@@ -582,7 +582,7 @@ components:
             $ref: "#/components/schemas/EvalHistorySnapshot"
     AblationPolicySeries:
       type: object
-      required: [name, cumulative_overshoot, mean_latency_ms, violation_ratio, final_overshoot, mean_loss]
+      required: [name, cumulative_overshoot, mean_latency_ms, violation_ratio, final_overshoot, realized_cumulative_overshoot, realized_final_overshoot, mean_loss]
       properties:
         name:
           type: string
@@ -598,11 +598,17 @@ components:
           type: number
         final_overshoot:
           type: number
+        realized_cumulative_overshoot:
+          type: array
+          items:
+            type: number
+        realized_final_overshoot:
+          type: number
         mean_loss:
           type: number
     AblationResponse:
       type: object
-      required: [rounds, seed, risk_budget, n_arms, policies, mu_trajectory, conservative_safe_mean_loss, reduction_vs_primal_dual, reduction_vs_static]
+      required: [rounds, seed, risk_budget, n_arms, policies, mu_trajectory, conservative_safe_mean_loss, reduction_vs_primal_dual, reduction_vs_static, realized_reduction_vs_primal_dual, realized_reduction_vs_static]
       properties:
         rounds:
           type: integer
@@ -625,4 +631,8 @@ components:
         reduction_vs_primal_dual:
           type: number
         reduction_vs_static:
+          type: number
+        realized_reduction_vs_primal_dual:
+          type: number
+        realized_reduction_vs_static:
           type: number

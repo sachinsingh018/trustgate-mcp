@@ -529,7 +529,8 @@ class _Environment:
 
 @dataclass(frozen=True)
 class _Trace:
-    cost: np.ndarray
+    cost: np.ndarray  # true expected cost of the played distribution
+    realized: np.ndarray  # true cost of the arm actually sampled
     loss: np.ndarray
     latency: np.ndarray
 
@@ -552,6 +553,7 @@ def _run_squarecb(env: _Environment, budget: float, seed: int) -> tuple[_Trace, 
     router = CancellationFreeSquareCBRouter(seed=seed)
     rng = np.random.default_rng(seed + 1)
     cost = np.empty(env.rounds)
+    realized = np.empty(env.rounds)
     loss = np.empty(env.rounds)
     latency = np.empty(env.rounds)
     mu = np.empty(env.rounds)
@@ -564,9 +566,10 @@ def _run_squarecb(env: _Environment, budget: float, seed: int) -> tuple[_Trace, 
         latency[t] = p @ env.true_latency[t]
         mu[t] = decision.active_mu
         a = decision.chosen_index
+        realized[t] = env.true_cost[t, a]
         router.update(_ABLATION_ARM_IDS[a], x_t[a], env.obs_loss[t, a], env.obs_cost[t, a])
     router.close()
-    return _Trace(cost, loss, latency), mu
+    return _Trace(cost, realized, loss, latency), mu
 
 
 def _run_primal_dual(env: _Environment, budget: float) -> _Trace:
@@ -585,22 +588,25 @@ def _run_primal_dual(env: _Environment, budget: float) -> _Trace:
         router.update(_ABLATION_ARM_IDS[a], x_t[a], env.obs_loss[t, a], env.obs_cost[t, a])
         lam = min(max(lam + _PRIMAL_DUAL_ETA * (env.obs_cost[t, a] - budget), 0.0), router.cost_cap)
     router.close()
-    return _Trace(cost, loss, latency)
+    return _Trace(cost, cost.copy(), loss, latency)
 
 
 def _run_static_fastest(env: _Environment) -> _Trace:
-    return _Trace(env.true_cost[:, 0].copy(), env.true_loss[:, 0].copy(), env.true_latency[:, 0].copy())
+    cost = env.true_cost[:, 0].copy()
+    return _Trace(cost, cost.copy(), env.true_loss[:, 0].copy(), env.true_latency[:, 0].copy())
 
 
 def _run_conservative(env: _Environment) -> _Trace:
     idx = np.argmin(env.true_cost, axis=1)
     rows = np.arange(env.rounds)
-    return _Trace(env.true_cost[rows, idx], env.true_loss[rows, idx], env.true_latency[rows, idx])
+    cost = env.true_cost[rows, idx]
+    return _Trace(cost, cost.copy(), env.true_loss[rows, idx], env.true_latency[rows, idx])
 
 
 def _policy_summary(name: str, trace: _Trace, budget: float) -> dict:
     overshoot = np.maximum(trace.cost - budget, 0.0)
     cumulative = np.cumsum(overshoot)
+    realized_cumulative = np.cumsum(np.maximum(trace.realized - budget, 0.0))
     running_latency = np.cumsum(trace.latency) / np.arange(1, trace.cost.shape[0] + 1)
     return {
         "name": name,
@@ -608,6 +614,8 @@ def _policy_summary(name: str, trace: _Trace, budget: float) -> dict:
         "mean_latency_ms": running_latency.tolist(),
         "violation_ratio": float(np.mean(trace.cost > budget + 1e-9)),
         "final_overshoot": float(cumulative[-1]),
+        "realized_cumulative_overshoot": realized_cumulative.tolist(),
+        "realized_final_overshoot": float(realized_cumulative[-1]),
         "mean_loss": float(np.mean(trace.loss)),
     }
 
@@ -648,6 +656,12 @@ def run_ablation(rounds: int = 500, seed: int = 7) -> dict:
         "conservative_safe_mean_loss": float(np.mean(conservative.loss)),
         "reduction_vs_primal_dual": _ratio(sq["final_overshoot"], pd["final_overshoot"]),
         "reduction_vs_static": _ratio(sq["final_overshoot"], static["final_overshoot"]),
+        "realized_reduction_vs_primal_dual": _ratio(
+            sq["realized_final_overshoot"], pd["realized_final_overshoot"]
+        ),
+        "realized_reduction_vs_static": _ratio(
+            sq["realized_final_overshoot"], static["realized_final_overshoot"]
+        ),
     }
 
 

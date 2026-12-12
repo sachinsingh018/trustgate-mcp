@@ -120,6 +120,8 @@ class AblationPolicySeries(StrictModel):
     mean_latency_ms: list[float]
     violation_ratio: float
     final_overshoot: float
+    realized_cumulative_overshoot: list[float]
+    realized_final_overshoot: float
     mean_loss: float
 
 
@@ -133,3 +135,5 @@ class AblationResponse(StrictModel):
     conservative_safe_mean_loss: float
     reduction_vs_primal_dual: float
     reduction_vs_static: float
+    realized_reduction_vs_primal_dual: float
+    realized_reduction_vs_static: float

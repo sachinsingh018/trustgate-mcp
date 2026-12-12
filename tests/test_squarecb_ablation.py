@@ -178,8 +178,17 @@ def test_ablation_500_rounds_meets_overshoot_and_loss_targets() -> None:
     assert viol_pd > 0
     assert viol_static > 0
     assert sq["mean_loss"] < r["conservative_safe_mean_loss"]
+    # Realized (sampled-arm) overshoot: Definition 6 randomizes to meet b in expectation,
+    # so SquareCB keeps a nonzero realized overshoot; it must still beat both baselines.
+    real_sq = sq["realized_final_overshoot"]
+    assert 0 < real_sq < pd["realized_final_overshoot"]
+    assert real_sq < static["realized_final_overshoot"]
+    assert pd["realized_final_overshoot"] == viol_pd
+    assert static["realized_final_overshoot"] == viol_static
+    assert r["realized_reduction_vs_primal_dual"] == real_sq / pd["realized_final_overshoot"]
     for series in r["policies"]:
         assert len(series["cumulative_overshoot"]) == 500
+        assert len(series["realized_cumulative_overshoot"]) == 500
         assert len(series["mean_latency_ms"]) == 500
     assert len(r["mu_trajectory"]) == 500
 
