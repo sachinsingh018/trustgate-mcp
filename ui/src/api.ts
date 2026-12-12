@@ -71,6 +71,25 @@ export interface ExecuteRequest {
   inject_secret_name?: string | null;
 }
 
+export interface StageTimingsMs {
+  wellknown_ms: number;
+  owasp_rules_ms: number;
+  squarecb_ms: number;
+  sandbox_ms: number;
+  receipt_sign_ms: number;
+  total_ms: number;
+}
+
+export type OriginCheckStatus = "allowed" | "refused" | "not_requested";
+
+/** What the tool could see of host-proxy credentials; never a raw secret or canary. */
+export interface VaultTrace {
+  tool_visible_handle: string;
+  origin_check_status: OriginCheckStatus;
+  target_origin?: string | null;
+  canary_bytes_leaked?: number;
+}
+
 export interface ExecuteResponse {
   decision: Decision;
   case_id?: string | null;
@@ -79,6 +98,81 @@ export interface ExecuteResponse {
   output?: Record<string, unknown> | unknown[] | string | null;
   findings: ThreatFinding[];
   audit_hash: string;
+  agent_guidance?: string | null;
+  stage_timings_ms?: StageTimingsMs | null;
+  vault_trace?: VaultTrace | null;
+}
+
+export type PolicyKind = "human_block" | "kill_switch";
+
+export interface LearnedPolicy {
+  policy_id: string;
+  kind: PolicyKind;
+  server_id: string;
+  tool_name?: string | null;
+  rule_ids?: string[];
+  source_case_id?: string | null;
+  reviewer: string;
+  reason: string;
+  receipt_id: string;
+  created_at: string;
+  active?: boolean;
+}
+
+export interface KillSwitchRequest {
+  server_id: string;
+  reason: string;
+}
+
+export interface KillSwitchResponse {
+  server_id: string;
+  policy_id: string;
+  receipt_id: string;
+  audit_hash: string;
+  revoked_grants: number;
+  created_at: string;
+}
+
+export type TrustGrade = "A" | "B" | "C" | "D" | "F";
+
+export interface ServerAudit {
+  name: string;
+  transport: "stdio" | "http" | "sse" | "unknown";
+  command?: string | null;
+  package?: string | null;
+  package_version?: string | null;
+  pinned?: boolean;
+  url_origin?: string | null;
+  wellknown_id?: string | null;
+  wellknown_status: "verified" | "unclaimed" | "not_found" | "degraded";
+  intel_status: "clear" | "findings" | "degraded" | "skipped";
+  grade: TrustGrade;
+  score: number;
+  reasons?: string[];
+  findings?: ThreatFinding[];
+  secret_env_keys?: string[];
+}
+
+export interface AuditConfigResponse {
+  format: "claude_desktop" | "cursor" | "omp" | "unknown";
+  server_count: number;
+  overall_grade: TrustGrade;
+  degraded: boolean;
+  servers: ServerAudit[];
+  wrapped_config: Record<string, unknown>;
+}
+
+export interface DirectionLogEntry {
+  index: number;
+  timestamp: string;
+  decision: string;
+  why: string;
+  outcome: string;
+}
+
+export interface DirectionLogResponse {
+  title: string;
+  entries: DirectionLogEntry[];
 }
 
 export interface QueueCase {
@@ -281,6 +375,15 @@ export const api = {
   latestEval: (signal?: AbortSignal) => request<EvalReport>("/api/v1/evals/latest", { signal }),
   evalHistory: (signal?: AbortSignal) => request<EvalHistoryResponse>("/api/v1/evals/history", { signal }),
   ablation: (signal?: AbortSignal) => request<AblationResponse>("/api/v1/optimizer/ablation", { signal }),
+  policies: (signal?: AbortSignal) => request<{ policies: LearnedPolicy[] }>("/api/v1/policies", { signal }),
+  killSwitch: (body: KillSwitchRequest, token: string) =>
+    request<KillSwitchResponse>("/api/v1/kill-switch", { method: "POST", body, token }),
+  auditConfig: (configText: string) =>
+    request<AuditConfigResponse>("/api/v1/audit-config", {
+      method: "POST",
+      body: { config_text: configText },
+    }),
+  directionLog: (signal?: AbortSignal) => request<DirectionLogResponse>("/api/v1/direction-log", { signal }),
 };
 
 const TOKEN_KEY = "trustgate.adminToken";

@@ -99,7 +99,7 @@ paths:
               $ref: "#/components/schemas/QueueDecisionRequest"
       responses:
         "200":
-          description: Decision recorded, optional golden-set append triggered
+          description: Decision recorded. A reject also compiles a signed learned block policy, penalizes the server in SquareCB routing, and stages a candidate in evals/learned_cases.json.
           content:
             application/json:
               schema:
@@ -270,6 +270,81 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AblationResponse"
+  /api/v1/policies:
+    get:
+      summary: List persistent human-taught block policies and kill-switch quarantines (herd immunity)
+      operationId: listLearnedPolicies
+      responses:
+        "200":
+          description: Learned policies newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PoliciesResponse"
+  /api/v1/kill-switch:
+    post:
+      summary: Globally quarantine a server across all sessions and revoke its grants (requires admin token)
+      operationId: killSwitch
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KillSwitchRequest"
+      responses:
+        "200":
+          description: Quarantine recorded with a signed Ed25519 receipt and hash-chained audit entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KillSwitchResponse"
+        "401":
+          description: Invalid or missing admin token
+  /api/v1/audit-config:
+    post:
+      summary: Grade every MCP server in a pasted client config (A to F) and return a TrustGate-wrapped config
+      operationId: auditMcpConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditConfigRequest"
+      responses:
+        "200":
+          description: Per-server trust grades and a ready-to-paste wrapped config
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditConfigResponse"
+        "422":
+          description: Config text is not valid JSON or exceeds schema limits
+  /api/v1/direction-log:
+    get:
+      summary: Structured DIRECTION_LOG.md milestones for the human direction timeline
+      operationId: getDirectionLog
+      responses:
+        "200":
+          description: Direction log entries in order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DirectionLogResponse"
+        "404":
+          description: Direction log unavailable
+  /.well-known/mcp.json:
+    get:
+      summary: TrustGate's own MCP Server Card for Wellknown discovery
+      operationId: getServerCard
+      responses:
+        "200":
+          description: MCP Server Card
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/McpServerCard"
 components:
   securitySchemes:
     BearerAuth:
@@ -404,6 +479,284 @@ components:
             $ref: "#/components/schemas/ThreatFinding"
         audit_hash:
           type: string
+        agent_guidance:
+          type: [string, "null"]
+          description: One-line explanation a host agent can relay in chat when a call is blocked or paused.
+        stage_timings_ms:
+          oneOf:
+            - $ref: "#/components/schemas/StageTimingsMs"
+            - type: "null"
+        vault_trace:
+          oneOf:
+            - $ref: "#/components/schemas/VaultTrace"
+            - type: "null"
+    StageTimingsMs:
+      type: object
+      required: [wellknown_ms, owasp_rules_ms, squarecb_ms, sandbox_ms, receipt_sign_ms, total_ms]
+      properties:
+        wellknown_ms:
+          type: number
+          minimum: 0
+        owasp_rules_ms:
+          type: number
+          minimum: 0
+        squarecb_ms:
+          type: number
+          minimum: 0
+        sandbox_ms:
+          type: number
+          minimum: 0
+        receipt_sign_ms:
+          type: number
+          minimum: 0
+        total_ms:
+          type: number
+          minimum: 0
+    VaultTrace:
+      type: object
+      description: What the tool could see of host-proxy credentials. Never contains a raw secret or canary value.
+      required: [tool_visible_handle, origin_check_status]
+      properties:
+        tool_visible_handle:
+          type: string
+        origin_check_status:
+          type: string
+          enum: [allowed, refused, not_requested]
+        target_origin:
+          type: [string, "null"]
+        canary_bytes_leaked:
+          type: integer
+          minimum: 0
+          default: 0
+    LearnedPolicy:
+      type: object
+      required: [policy_id, kind, server_id, reviewer, reason, receipt_id, created_at]
+      properties:
+        policy_id:
+          type: string
+        kind:
+          type: string
+          enum: [human_block, kill_switch]
+        server_id:
+          type: string
+        tool_name:
+          type: [string, "null"]
+        rule_ids:
+          type: array
+          items:
+            type: string
+        source_case_id:
+          type: [string, "null"]
+        reviewer:
+          type: string
+        reason:
+          type: string
+        receipt_id:
+          type: string
+        created_at:
+          type: string
+        active:
+          type: boolean
+          default: true
+    PoliciesResponse:
+      type: object
+      required: [policies]
+      properties:
+        policies:
+          type: array
+          items:
+            $ref: "#/components/schemas/LearnedPolicy"
+    KillSwitchRequest:
+      type: object
+      required: [server_id, reason]
+      properties:
+        server_id:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,128}$"
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    KillSwitchResponse:
+      type: object
+      required: [server_id, policy_id, receipt_id, audit_hash, revoked_grants, created_at]
+      properties:
+        server_id:
+          type: string
+        policy_id:
+          type: string
+        receipt_id:
+          type: string
+        audit_hash:
+          type: string
+        revoked_grants:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+    AuditConfigRequest:
+      type: object
+      required: [config_text]
+      properties:
+        config_text:
+          type: string
+          minLength: 2
+          maxLength: 65536
+          description: Raw JSON text of claude_desktop_config.json, Cursor mcp.json, or .omp/mcp.json. Parsed only; never executed.
+    ServerAudit:
+      type: object
+      required: [name, transport, wellknown_status, intel_status, grade, score]
+      properties:
+        name:
+          type: string
+        transport:
+          type: string
+          enum: [stdio, http, sse, unknown]
+        command:
+          type: [string, "null"]
+        package:
+          type: [string, "null"]
+        package_version:
+          type: [string, "null"]
+        pinned:
+          type: boolean
+        url_origin:
+          type: [string, "null"]
+        wellknown_id:
+          type: [string, "null"]
+        wellknown_status:
+          type: string
+          enum: [verified, unclaimed, not_found, degraded]
+        intel_status:
+          type: string
+          enum: [clear, findings, degraded, skipped]
+        grade:
+          type: string
+          enum: [A, B, C, D, F]
+        score:
+          type: integer
+          minimum: 0
+          maximum: 100
+        reasons:
+          type: array
+          items:
+            type: string
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ThreatFinding"
+        secret_env_keys:
+          type: array
+          items:
+            type: string
+    AuditConfigResponse:
+      type: object
+      required: [format, server_count, overall_grade, degraded, servers, wrapped_config]
+      properties:
+        format:
+          type: string
+          enum: [claude_desktop, cursor, omp, unknown]
+        server_count:
+          type: integer
+          minimum: 0
+        overall_grade:
+          type: string
+          enum: [A, B, C, D, F]
+        degraded:
+          type: boolean
+        servers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ServerAudit"
+        wrapped_config:
+          type: object
+          additionalProperties: true
+    ServerCardTool:
+      type: object
+      required: [name, description]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+    ServerCardAuth:
+      type: object
+      required: [scheme, admin_only_operations, secret_posture]
+      properties:
+        scheme:
+          type: string
+          enum: [bearer]
+        admin_only_operations:
+          type: array
+          items:
+            type: string
+        secret_posture:
+          type: string
+    ServerCardReceipts:
+      type: object
+      required: [algorithm, public_key_b64, canonical_format, verify_endpoint, transparency_log]
+      properties:
+        algorithm:
+          type: string
+          enum: [Ed25519]
+        public_key_b64:
+          type: string
+        canonical_format:
+          type: string
+        verify_endpoint:
+          type: string
+        transparency_log:
+          type: string
+    McpServerCard:
+      type: object
+      required: [schema_version, name, version, description, endpoint, transports, tools, auth, receipts]
+      properties:
+        schema_version:
+          type: string
+        name:
+          type: string
+        version:
+          type: string
+        description:
+          type: string
+        endpoint:
+          type: string
+        transports:
+          type: array
+          items:
+            type: string
+        tools:
+          type: array
+          items:
+            $ref: "#/components/schemas/ServerCardTool"
+        auth:
+          $ref: "#/components/schemas/ServerCardAuth"
+        receipts:
+          $ref: "#/components/schemas/ServerCardReceipts"
+    DirectionLogEntry:
+      type: object
+      required: [index, timestamp, decision, why, outcome]
+      properties:
+        index:
+          type: integer
+        timestamp:
+          type: string
+        decision:
+          type: string
+        why:
+          type: string
+        outcome:
+          type: string
+    DirectionLogResponse:
+      type: object
+      required: [title, entries]
+      properties:
+        title:
+          type: string
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/DirectionLogEntry"
     QueueCase:
       type: object
       required: [case_id, server_id, tool_name, status, reason, findings, created_at]

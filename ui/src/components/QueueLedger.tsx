@@ -7,6 +7,8 @@ import {
   type AuditVerifyResponse,
   type QueueCase,
   type QueueStatus,
+  type Severity,
+  type ThreatFinding,
 } from "../api";
 import {
   Badge,
@@ -16,11 +18,14 @@ import {
   FindingBadge,
   Hash,
   Panel,
+  SEVERITY_TONE,
   Spinner,
   toneClasses,
   usePoll,
   type Tone,
 } from "./ui";
+import KillSwitchPanel from "./KillSwitchPanel";
+import LearnedPolicies from "./LearnedPolicies";
 
 type Filter = QueueStatus | "all";
 type DecisionAction = "approve" | "reject";
@@ -31,6 +36,7 @@ const NOTE_MAX = 500;
 const POLL_MS = 5000;
 const RELATIVE_TICK_MS = 15000;
 const TOKEN_HINT = "Admin token required to decide. Set it in the telemetry strip.";
+const PUSHBACK_TOP_N = 3;
 
 interface QueueLedgerProps {
   token: string;
@@ -49,6 +55,10 @@ export default function QueueLedger({ token, ledgerTick, onLedgerChange, classNa
     >
       <div className="flex flex-col gap-6">
         <QueueSection token={token} ledgerTick={ledgerTick} onLedgerChange={onLedgerChange} />
+        <div className="border-t border-ink-700" />
+        <LearnedPolicies ledgerTick={ledgerTick} />
+        <div className="border-t border-ink-700" />
+        <KillSwitchPanel token={token} ledgerTick={ledgerTick} onLedgerChange={onLedgerChange} />
         <div className="border-t border-ink-700" />
         <AuditSection ledgerTick={ledgerTick} />
       </div>
@@ -114,6 +124,98 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
   return next;
 }
 
+const SEVERITY_RANK: Record<Severity, number> = { low: 0, medium: 1, high: 2, critical: 3 };
+
+/** Highest severity among a case's findings; a case with no findings counts as low. */
+function caseRisk(findings: readonly ThreatFinding[]): Severity {
+  let top: Severity = "low";
+  for (const f of findings) {
+    if (SEVERITY_RANK[f.severity] > SEVERITY_RANK[top]) top = f.severity;
+  }
+  return top;
+}
+
+/** Most severe findings first; the pushback lists only the top few. */
+function topFindings(findings: readonly ThreatFinding[]): ThreatFinding[] {
+  return [...findings]
+    .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])
+    .slice(0, PUSHBACK_TOP_N);
+}
+
+interface OverridePanelProps {
+  c: QueueCase;
+  risk: Severity;
+  typed: string;
+  busy: boolean;
+  disabled: boolean;
+  onTypedChange: (value: string) => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+/** One-time AI pushback for high and critical cases. Overriding requires the exact tool name typed back. */
+function OverridePanel({ c, risk, typed, busy, disabled, onTypedChange, onConfirm, onCancel }: OverridePanelProps) {
+  const top = topFindings(c.findings);
+  const count = c.findings.length;
+  const matches = typed === c.tool_name;
+  const critical = risk === "critical";
+  return (
+    <div
+      role="alert"
+      className={`flex flex-col gap-3 rounded-md border p-3 ${critical ? "border-threat/60 bg-threat/10" : "border-pause/50 bg-pause/10"}`}
+    >
+      <div
+        className={`flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider ${critical ? "text-threat" : "text-pause"}`}
+      >
+        TrustGate recommends rejecting this call
+        <Badge tone={SEVERITY_TONE[risk]} mono>
+          risk {risk}
+        </Badge>
+      </div>
+      <p className="text-xs text-ink-200">
+        {count} finding{count === 1 ? "" : "s"} flagged this call at {risk} severity. Approving lets it reach the tool.
+        Rejecting keeps it blocked and compiles a learned block policy for every session and agent.
+      </p>
+      <ul className="flex flex-col gap-1.5">
+        {top.map((f, i) => (
+          <li key={`${f.rule_id}-${i}`} className="flex flex-wrap items-start gap-2 text-xs">
+            <FindingBadge finding={f} />
+            <span className="min-w-0 flex-1 text-ink-300">{f.message}</span>
+          </li>
+        ))}
+      </ul>
+      <label className="flex flex-col gap-1.5 text-[11px] text-ink-300">
+        <span>
+          Type <span className="font-mono text-ink-100">{c.tool_name}</span> to confirm the override
+        </span>
+        <input
+          type="text"
+          value={typed}
+          autoComplete="off"
+          spellCheck={false}
+          aria-label="Tool name confirmation"
+          onChange={(e) => onTypedChange(e.target.value)}
+          className="rounded-md border border-ink-600 bg-ink-950 px-2.5 py-1.5 font-mono text-xs text-ink-100 focus:border-signal/60 focus:outline-none"
+        />
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="threat"
+          busy={busy}
+          disabled={disabled || !matches}
+          title={matches ? undefined : "Type the tool name exactly to enable the override"}
+          onClick={onConfirm}
+        >
+          Confirm Override
+        </Button>
+        <Button variant="ghost" disabled={busy} onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function SectionLabel({ children }: { children: ReactNode }) {
   return <h3 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-300">{children}</h3>;
 }
@@ -133,6 +235,7 @@ function QueueSection({ token, ledgerTick, onLedgerChange }: QueueSectionProps) 
   const [goldenToggles, setGoldenToggles] = useState<Record<string, boolean>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<{ caseId: string; message: string } | null>(null);
+  const [notice, setNotice] = useState<{ tone: Tone; text: string } | null>(null);
 
   const hasToken = token.trim().length > 0;
   const cases = queue.data?.cases ?? [];
@@ -141,6 +244,7 @@ function QueueSection({ token, ledgerTick, onLedgerChange }: QueueSectionProps) 
   const decide = async (c: QueueCase, action: DecisionAction) => {
     setBusyId(c.case_id);
     setActionError(null);
+    setNotice(null);
     try {
       await api.decide(
         c.case_id,
@@ -153,6 +257,17 @@ function QueueSection({ token, ledgerTick, onLedgerChange }: QueueSectionProps) 
       );
       setNotes((prev) => withoutKey(prev, c.case_id));
       setGoldenToggles((prev) => withoutKey(prev, c.case_id));
+      setNotice(
+        action === "reject"
+          ? {
+              tone: "safe",
+              text: `Rejected ${c.server_id}/${c.tool_name}. A learned block policy was compiled and now applies across all sessions and agents.`,
+            }
+          : {
+              tone: "pause",
+              text: `Approved ${c.server_id}/${c.tool_name} as a human override. The call proceeds and the decision is in the audit ledger.`,
+            },
+      );
       onLedgerChange();
     } catch (err) {
       setActionError({ caseId: c.case_id, message: errorMessage(err) });
@@ -195,6 +310,11 @@ function QueueSection({ token, ledgerTick, onLedgerChange }: QueueSectionProps) 
         Approve = human override, the call proceeds. Reject = the call stays blocked.
       </p>
       {!hasToken ? <p className="text-[11px] text-pause">{TOKEN_HINT}</p> : null}
+      {notice ? (
+        <div role="status" className={`rounded-md border px-3 py-2 text-xs ${toneClasses(notice.tone)}`}>
+          {notice.text}
+        </div>
+      ) : null}
 
       {queue.error ? <ErrorBanner message={errorMessage(queue.error)} title="queue unavailable" /> : null}
       {queue.data === null && queue.error === null ? (
@@ -258,9 +378,21 @@ function CaseCard({
   onGoldenChange,
   onDecide,
 }: CaseCardProps) {
+  const [pushbackOpen, setPushbackOpen] = useState(false);
+  const [typedName, setTypedName] = useState("");
   const pending = c.status === "pending";
+  const risk = caseRisk(c.findings);
+  const highRisk = risk === "high" || risk === "critical";
   const decideDisabled = !hasToken || locked;
   const decideTitle = hasToken ? undefined : TOKEN_HINT;
+  const approve = () => {
+    if (highRisk) setPushbackOpen(true);
+    else onDecide("approve");
+  };
+  const cancelOverride = () => {
+    setPushbackOpen(false);
+    setTypedName("");
+  };
 
   return (
     <li className="rounded-md border border-ink-700 bg-ink-850 p-3">
@@ -268,6 +400,9 @@ function CaseCard({
         <Hash value={c.case_id} head={12} tail={6} />
         <Badge tone={STATUS_TONE[c.status]} mono>
           {c.status.toUpperCase()}
+        </Badge>
+        <Badge tone={SEVERITY_TONE[risk]} mono title="case risk: highest severity among its findings">
+          risk {risk}
         </Badge>
         <time
           dateTime={c.created_at}
@@ -328,16 +463,24 @@ function CaseCard({
               Append to Golden Set
             </label>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="safe"
+          {pushbackOpen ? (
+            <OverridePanel
+              c={c}
+              risk={risk}
+              typed={typedName}
               busy={busy}
               disabled={decideDisabled}
-              title={decideTitle}
-              onClick={() => onDecide("approve")}
-            >
-              Approve
-            </Button>
+              onTypedChange={setTypedName}
+              onConfirm={() => onDecide("approve")}
+              onCancel={cancelOverride}
+            />
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {pushbackOpen ? null : (
+              <Button variant="safe" busy={busy} disabled={decideDisabled} title={decideTitle} onClick={approve}>
+                Approve
+              </Button>
+            )}
             <Button
               variant="threat"
               busy={busy}

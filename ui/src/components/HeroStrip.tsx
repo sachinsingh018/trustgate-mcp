@@ -1,8 +1,9 @@
 // Top telemetry strip: brand and value proposition, live backend health, golden eval stats, admin token field.
-import { useId, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { api, ApiError, errorMessage } from "../api";
 import { Badge, Spinner, Stat, StatusDot, pct, usePoll } from "./ui";
 import type { Tone } from "./ui";
+import DirectionLogDrawer from "./DirectionLogDrawer";
 
 interface GoldenStats {
   totalCases: number;
@@ -101,6 +102,8 @@ function AdminTokenField({ token, onTokenChange }: { token: string; onTokenChang
 
 export default function HeroStrip({ token, onTokenChange }: { token: string; onTokenChange: (t: string) => void }) {
   const health = usePoll(api.health, 10000);
+  const [logOpen, setLogOpen] = useState(false);
+  const closeLog = useCallback(() => setLogOpen(false), []);
   const golden = usePoll(loadGolden, 30000);
   const h = health.data;
   const g = golden.data;
@@ -120,6 +123,7 @@ export default function HeroStrip({ token, onTokenChange }: { token: string; onT
   else if (g) goldenHint = g.source === "latest" ? "latest eval report" : "last eval snapshot";
 
   return (
+    <>
     <header
       aria-label="TrustGate telemetry strip"
       className="relative overflow-hidden border-b border-ink-700 bg-gradient-to-b from-ink-850 to-ink-950"
@@ -136,6 +140,15 @@ export default function HeroStrip({ token, onTokenChange }: { token: string; onT
               servers. <span className="text-threat">Blocks</span>, <span className="text-pause">pauses for humans</span>,{" "}
               <span className="text-safe">signs every verdict</span>.
             </p>
+            <button
+              type="button"
+              onClick={() => setLogOpen(true)}
+              aria-haspopup="dialog"
+              title="Open the DIRECTION_LOG timeline of human-gated decisions"
+              className="inline-flex w-fit items-center gap-1.5 rounded-full border border-safe/40 bg-safe/10 px-2.5 py-1 text-[11px] font-semibold text-safe hover:border-safe/70 hover:bg-safe/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+            >
+              100% AI-Built Under Human Gates
+            </button>
           </div>
         </div>
 
@@ -205,5 +218,7 @@ export default function HeroStrip({ token, onTokenChange }: { token: string; onT
         </div>
       </div>
     </header>
+    {logOpen ? <DirectionLogDrawer onClose={closeLog} /> : null}
+    </>
   );
 }

@@ -1,6 +1,15 @@
-import { useEffect, useRef, useState } from "react";
-import { api, errorMessage, type ReceiptRecord, type ReceiptVerifyResponse } from "../api";
-import { ErrorBanner, Spinner, toneClasses, type Tone } from "./ui";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, errorMessage, type ExecuteResponse, type ReceiptRecord, type ReceiptVerifyResponse } from "../api";
+import {
+  canonicalReceiptV1,
+  pythonVerifyCommand,
+  tamperCanonicalJson,
+  verifyReceiptInBrowser,
+  type BrowserVerifyResult,
+} from "../lib/receiptCrypto";
+import LatencyWaterfall from "./LatencyWaterfall";
+import VaultTracePanel from "./VaultTracePanel";
+import { Button, ErrorBanner, Spinner, toneClasses, type Tone } from "./ui";
 
 type ReceiptState =
   | { status: "loading" }
@@ -10,10 +19,12 @@ type ReceiptState =
 interface ReceiptDrawerProps {
   receiptId: string;
   onClose: () => void;
+  /** Execution response that produced the receipt; adds the latency waterfall and vault trace. */
+  execution?: ExecuteResponse;
 }
 
-/** Modal drawer that fetches a signed receipt and asks the server to verify it. Render outside Panel (backdrop-blur traps fixed children). */
-export default function ReceiptDrawer({ receiptId, onClose }: ReceiptDrawerProps) {
+/** Modal drawer that fetches a signed receipt, asks the server to verify it, and re-verifies it in the browser. Render outside Panel (backdrop-blur traps fixed children). */
+export default function ReceiptDrawer({ receiptId, onClose, execution }: ReceiptDrawerProps) {
   const [state, setState] = useState<ReceiptState>({ status: "loading" });
   const closeRef = useRef<HTMLButtonElement>(null);
 
@@ -73,14 +84,14 @@ export default function ReceiptDrawer({ receiptId, onClose }: ReceiptDrawerProps
           </button>
         </header>
         <div className="flex-1 space-y-5 p-5">
-          <ReceiptBody state={state} />
+          <ReceiptBody state={state} execution={execution} />
         </div>
       </div>
     </div>
   );
 }
 
-function ReceiptBody({ state }: { state: ReceiptState }) {
+function ReceiptBody({ state, execution }: { state: ReceiptState; execution?: ExecuteResponse }) {
   if (state.status === "loading") {
     return (
       <div className="flex items-center gap-3 text-xs text-ink-400">
@@ -110,6 +121,18 @@ function ReceiptBody({ state }: { state: ReceiptState }) {
           badTone="pause"
         />
       </div>
+      <ClientVerify receipt={receipt} />
+      <PythonVerify receipt={receipt} />
+      {execution?.stage_timings_ms ? (
+        <Section label="Latency waterfall">
+          <LatencyWaterfall timings={execution.stage_timings_ms} />
+        </Section>
+      ) : null}
+      {execution?.vault_trace ? (
+        <Section label="Secret vault trace">
+          <VaultTracePanel trace={execution.vault_trace} />
+        </Section>
+      ) : null}
       <div className="space-y-4">
         {verification.details ? <Field label="Verifier details" value={verification.details} mono={false} /> : null}
         <Field label="Receipt ID" value={receipt.receipt_id} />
@@ -122,6 +145,109 @@ function ReceiptBody({ state }: { state: ReceiptState }) {
         <Field label="Signature (base64)" value={receipt.signature_b64} />
       </div>
     </>
+  );
+}
+
+/** Browser-side Ed25519 check over the canonical v1 bytes, with a one-digit tamper simulation. */
+function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
+  const [tamper, setTamper] = useState(false);
+  const [run, setRun] = useState<{ tamper: boolean; result: BrowserVerifyResult } | null>(null);
+  const original = useMemo(() => canonicalReceiptV1(receipt), [receipt]);
+  const site = tamper ? tamperCanonicalJson(original) : null;
+
+  useEffect(() => {
+    let cancelled = false;
+    void verifyReceiptInBrowser(receipt, { tamper }).then((result) => {
+      if (!cancelled) setRun({ tamper, result });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [receipt, tamper]);
+
+  // Only show a result computed for the current toggle position; a stale one would lie.
+  const result = run !== null && run.tamper === tamper ? run.result : null;
+  const tone: Tone = result === null ? "muted" : result.valid ? "safe" : "threat";
+  const headline = result === null ? "CHECKING" : result.valid ? "VERIFIED" : "TAMPER DETECTED";
+  const engine = result === null ? "pending" : result.engine === "webcrypto" ? "WebCrypto" : "noble fallback";
+
+  return (
+    <section aria-label="Client-side WebCrypto verification" className="space-y-3 rounded-lg border border-ink-700 bg-ink-850 p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">
+          Client-Side WebCrypto 1-Byte Tamper Test
+        </span>
+        <button
+          type="button"
+          aria-pressed={tamper}
+          onClick={() => setTamper((value) => !value)}
+          className={`ml-auto rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors ${toneClasses(tamper ? "threat" : "muted")}`}
+        >
+          Simulate 1-Byte Tamper
+        </button>
+      </div>
+      <div className={`rounded-lg border p-4 ${toneClasses(tone)}`} role="status" aria-live="polite">
+        <div className="font-mono text-2xl font-black tracking-tight">{headline}</div>
+        <div className="mt-1 text-[11px] text-ink-300">Engine: {engine}</div>
+      </div>
+      <div>
+        <div className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-ink-400">Canonical v1 JSON (checked bytes)</div>
+        <pre className="tg-scroll max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-300">
+          {site ? (
+            <>
+              {site.text.slice(0, site.index)}
+              <mark className="rounded-sm bg-threat/40 px-0.5 text-threat">{site.to}</mark>
+              {site.text.slice(site.index + 1)}
+            </>
+          ) : (
+            original
+          )}
+        </pre>
+        {site ? (
+          <p className="mt-2 font-mono text-[11px] text-ink-300">
+            byte {site.index}: <span className="text-safe">{site.from}</span> signed, <span className="text-threat">{site.to}</span> checked
+          </p>
+        ) : null}
+      </div>
+      <p className="text-[11px] leading-4 text-ink-400">
+        The signature covers the original bytes. Flipping one hex digit of outputHash locally must therefore fail the check.
+      </p>
+    </section>
+  );
+}
+
+/** One-line Python command that verifies the receipt offline with the embedded public key. */
+function PythonVerify({ receipt }: { receipt: ReceiptRecord }) {
+  const command = useMemo(() => pythonVerifyCommand(receipt), [receipt]);
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void navigator.clipboard?.writeText(command).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    });
+  };
+
+  return (
+    <section aria-label="Offline Python verification" className="space-y-2">
+      <div className="flex items-center gap-3">
+        <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Verify offline in Python</span>
+        <Button variant="ghost" className="ml-auto" onClick={copy} title="Copy the one-line verify command">
+          {copied ? "Copied" : "Copy command"}
+        </Button>
+      </div>
+      <pre className="tg-scroll overflow-x-auto whitespace-pre rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-300">
+        {command}
+      </pre>
+    </section>
+  );
+}
+
+function Section({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="space-y-2">
+      <div className="text-[10px] uppercase tracking-[0.16em] text-ink-400">{label}</div>
+      {children}
+    </div>
   );
 }
 

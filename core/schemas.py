@@ -60,6 +60,29 @@ class ExecuteRequest(StrictModel):
     inject_secret_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,64}$")
 
 
+class StageTimingsMs(StrictModel):
+    """Per-stage wall-clock timings for one execution, in milliseconds."""
+
+    wellknown_ms: float = Field(ge=0.0)
+    owasp_rules_ms: float = Field(ge=0.0)
+    squarecb_ms: float = Field(ge=0.0)
+    sandbox_ms: float = Field(ge=0.0)
+    receipt_sign_ms: float = Field(ge=0.0)
+    total_ms: float = Field(ge=0.0)
+
+
+OriginCheckStatus = Literal["allowed", "refused", "not_requested"]
+
+
+class VaultTrace(StrictModel):
+    """What the tool could see of host-proxy credentials; never a raw secret or canary."""
+
+    tool_visible_handle: str
+    origin_check_status: OriginCheckStatus
+    target_origin: str | None = None
+    canary_bytes_leaked: int = Field(default=0, ge=0)
+
+
 class ExecuteResponse(StrictModel):
     decision: Decision
     case_id: str | None = None
@@ -68,6 +91,9 @@ class ExecuteResponse(StrictModel):
     output: dict[str, Any] | list[Any] | str | None = None
     findings: list[ThreatFinding]
     audit_hash: str
+    agent_guidance: str | None = None
+    stage_timings_ms: StageTimingsMs | None = None
+    vault_trace: VaultTrace | None = None
 
 
 class QueueDecisionRequest(StrictModel):
@@ -78,6 +104,131 @@ class QueueDecisionRequest(StrictModel):
 
 class EvilMcpModeState(StrictModel):
     mode: EvilMode
+
+
+# ----------------------------------------------------------------------
+# Loop 5: learned human policies, kill switch, config auditor, server card,
+# direction log.
+# ----------------------------------------------------------------------
+
+PolicyKind = Literal["human_block", "kill_switch"]
+TrustGrade = Literal["A", "B", "C", "D", "F"]
+ConfigFormat = Literal["claude_desktop", "cursor", "omp", "unknown"]
+ConfigTransport = Literal["stdio", "http", "sse", "unknown"]
+WellknownCheckStatus = Literal["verified", "unclaimed", "not_found", "degraded"]
+IntelCheckStatus = Literal["clear", "findings", "degraded", "skipped"]
+
+MAX_CONFIG_TEXT_BYTES = 64 * 1024
+MAX_CONFIG_SERVERS = 50
+
+
+class LearnedPolicy(StrictModel):
+    """A persistent block rule compiled from a human decision or a kill switch."""
+
+    policy_id: str
+    kind: PolicyKind
+    server_id: str
+    tool_name: str | None = None
+    rule_ids: list[str] = Field(default_factory=list)
+    source_case_id: str | None = None
+    reviewer: str
+    reason: str
+    receipt_id: str
+    created_at: str
+    active: bool = True
+
+
+class PoliciesResponse(StrictModel):
+    policies: list[LearnedPolicy]
+
+
+class KillSwitchRequest(StrictModel):
+    server_id: str = Field(pattern=ID_PATTERN)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class KillSwitchResponse(StrictModel):
+    server_id: str
+    policy_id: str
+    receipt_id: str
+    audit_hash: str
+    revoked_grants: int = Field(ge=0)
+    created_at: str
+
+
+class AuditConfigRequest(StrictModel):
+    config_text: str = Field(min_length=2, max_length=MAX_CONFIG_TEXT_BYTES)
+
+
+class ServerAudit(StrictModel):
+    name: str
+    transport: ConfigTransport
+    command: str | None = None
+    package: str | None = None
+    package_version: str | None = None
+    pinned: bool = False
+    url_origin: str | None = None
+    wellknown_id: str | None = None
+    wellknown_status: WellknownCheckStatus
+    intel_status: IntelCheckStatus
+    grade: TrustGrade
+    score: int = Field(ge=0, le=100)
+    reasons: list[str] = Field(default_factory=list)
+    findings: list[ThreatFinding] = Field(default_factory=list)
+    secret_env_keys: list[str] = Field(default_factory=list)
+
+
+class AuditConfigResponse(StrictModel):
+    format: ConfigFormat
+    server_count: int = Field(ge=0)
+    overall_grade: TrustGrade
+    degraded: bool
+    servers: list[ServerAudit]
+    wrapped_config: dict[str, Any]
+
+
+class ServerCardTool(StrictModel):
+    name: str
+    description: str
+
+
+class ServerCardAuth(StrictModel):
+    scheme: Literal["bearer"]
+    admin_only_operations: list[str]
+    secret_posture: str
+
+
+class ServerCardReceipts(StrictModel):
+    algorithm: Literal["Ed25519"]
+    public_key_b64: str
+    canonical_format: str
+    verify_endpoint: str
+    transparency_log: str
+
+
+class McpServerCard(StrictModel):
+    schema_version: str
+    name: str
+    version: str
+    description: str
+    endpoint: str
+    transports: list[str]
+    tools: list[ServerCardTool]
+    auth: ServerCardAuth
+    receipts: ServerCardReceipts
+
+
+class DirectionLogEntry(StrictModel):
+    index: int
+    timestamp: str
+    decision: str
+    why: str
+    outcome: str
+
+
+class DirectionLogResponse(StrictModel):
+    title: str
+    entries: list[DirectionLogEntry]
 
 
 class ReceiptVerifyRequest(StrictModel):

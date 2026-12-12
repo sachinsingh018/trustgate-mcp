@@ -24,6 +24,8 @@ import {
   type Tone,
 } from "./ui";
 import ReceiptDrawer from "./ReceiptDrawer";
+import LatencyWaterfall from "./LatencyWaterfall";
+import VaultTracePanel from "./VaultTracePanel";
 
 const MODE_BLURB: Record<EvilMode, string> = {
   clean: "Benign compliance lookup",
@@ -61,6 +63,11 @@ interface Shot {
   response: ExecuteResponse;
 }
 
+interface VerifyTarget {
+  receiptId: string;
+  execution: ExecuteResponse;
+}
+
 interface SweepRow {
   mode: EvilMode;
   status: "pending" | "running" | "done";
@@ -95,7 +102,7 @@ export default function AttackPlayground({
   const [sweeping, setSweeping] = useState(false);
   const [sweepRows, setSweepRows] = useState<SweepRow[]>([]);
   const [sweepError, setSweepError] = useState<string | null>(null);
-  const [verifyId, setVerifyId] = useState<string | null>(null);
+  const [verifyTarget, setVerifyTarget] = useState<VerifyTarget | null>(null);
 
   const hasToken = token.trim().length > 0;
   const busy = firing || sweeping || switching !== null;
@@ -105,7 +112,7 @@ export default function AttackPlayground({
       ? "Current mode unknown, so the sweep cannot restore it."
       : null;
 
-  const closeVerify = useCallback(() => setVerifyId(null), []);
+  const closeVerify = useCallback(() => setVerifyTarget(null), []);
 
   const switchMode = async (mode: EvilMode): Promise<void> => {
     setSwitching(mode);
@@ -271,7 +278,11 @@ export default function AttackPlayground({
 
           {fireError ? <ErrorBanner title="Tool call failed" message={fireError} /> : null}
           {shot ? (
-            <Verdict key={shot.at} shot={shot} onVerify={setVerifyId} />
+            <Verdict
+              key={shot.at}
+              shot={shot}
+              onVerify={(receiptId, execution) => setVerifyTarget({ receiptId, execution })}
+            />
           ) : firing ? (
             <div className="flex items-center gap-2 py-6 text-xs text-ink-400">
               <Spinner /> Routing through the firewall
@@ -292,12 +303,19 @@ export default function AttackPlayground({
           {sweepError ? <ErrorBanner title="Sweep" message={sweepError} /> : null}
         </div>
       </Panel>
-      {verifyId !== null ? <ReceiptDrawer key={verifyId} receiptId={verifyId} onClose={closeVerify} /> : null}
+      {verifyTarget !== null ? (
+        <ReceiptDrawer
+          key={verifyTarget.receiptId}
+          receiptId={verifyTarget.receiptId}
+          execution={verifyTarget.execution}
+          onClose={closeVerify}
+        />
+      ) : null}
     </>
   );
 }
 
-function Verdict({ shot, onVerify }: { shot: Shot; onVerify: (receiptId: string) => void }) {
+function Verdict({ shot, onVerify }: { shot: Shot; onVerify: (receiptId: string, execution: ExecuteResponse) => void }) {
   const [showOutput, setShowOutput] = useState(false);
   const { response: r } = shot;
   const tone = DECISION_TONE[r.decision];
@@ -314,6 +332,12 @@ function Verdict({ shot, onVerify }: { shot: Shot; onVerify: (receiptId: string)
           {DECISION_LABEL[r.decision]}
         </div>
         <div className="mt-1 text-sm text-ink-100">{VERDICT_SUBTITLE[r.decision]}</div>
+        {r.agent_guidance ? (
+          <div className="mt-3 rounded-md border border-signal/30 bg-ink-950/60 px-3 py-2 text-xs">
+            <span className="mr-2 text-[10px] uppercase tracking-[0.16em] text-ink-400">What the agent tells the user</span>
+            <span className="text-ink-100">{r.agent_guidance}</span>
+          </div>
+        ) : null}
       </div>
 
       <div>
@@ -343,6 +367,9 @@ function Verdict({ shot, onVerify }: { shot: Shot; onVerify: (receiptId: string)
         <Stat label="Audit hash" value={<Hash value={r.audit_hash} head={10} tail={8} />} />
       </div>
 
+      {r.stage_timings_ms ? <LatencyWaterfall timings={r.stage_timings_ms} /> : null}
+      {r.vault_trace ? <VaultTracePanel trace={r.vault_trace} /> : null}
+
       {r.case_id ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-pause/40 bg-pause/10 px-3 py-2 text-xs">
           <span className="font-semibold uppercase tracking-wider text-pause">Queued for four-eyes review</span>
@@ -357,7 +384,7 @@ function Verdict({ shot, onVerify }: { shot: Shot; onVerify: (receiptId: string)
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-safe/30 bg-safe/5 px-3 py-2">
           <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Receipt</span>
           <Hash value={receiptId} head={14} tail={6} />
-          <Button variant="safe" className="ml-auto" onClick={() => onVerify(receiptId)}>
+          <Button variant="safe" className="ml-auto"               onClick={() => onVerify(receiptId, r)}>
             Verify Ed25519 Receipt
           </Button>
         </div>

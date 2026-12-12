@@ -5,6 +5,7 @@ import AttackPlayground from "./components/AttackPlayground";
 import SmartRouter from "./components/SmartRouter";
 import RedBlueChart from "./components/RedBlueChart";
 import QueueLedger from "./components/QueueLedger";
+import McpScanPanel from "./components/McpScanPanel";
 
 export default function App() {
   const [token, setToken] = useState<string>(() => initialAdminToken());
@@ -31,6 +32,7 @@ export default function App() {
           />
           <SmartRouter className="xl:col-span-7" />
           <RedBlueChart token={token} onLedgerChange={onLedgerChange} className="xl:col-span-5" />
+          <McpScanPanel className="xl:col-span-12" />
         </main>
         <footer className="pb-2 text-center font-mono text-[10px] text-ink-400">
           TrustGate MCP · zero-trust firewall · fail closed · every verdict signed and hash-chained

@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
-from dataclasses import dataclass
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +20,8 @@ from core.audit import AuditEntry, AuditLedger, AuditVerifyResult
 from core.config import PROJECT_ROOT, VERSION, Settings, get_settings
 from core.egress import EgressProxy
 from core.firewall import Firewall
+from core.guidance import agent_guidance
+from core.learned_cases import DEFAULT_LEARNED_CASES_PATH, append_learned_case
 from core.models import (
     InspectionInput,
     ThreatFinding,
@@ -27,6 +35,7 @@ from core.optimizer import (
     cached_ablation,
     candidate_context,
 )
+from core.policies import PolicyStore, new_policy_id
 from core.queue import QueueCase, ReviewQueue
 from core.receipts import (
     ReceiptRecord,
@@ -35,7 +44,12 @@ from core.receipts import (
     RekorVerifier,
     verify_receipt_record,
 )
-from core.rules import decide, finding
+from core.rules import (
+    RULE_HUMAN_POLICY_BLOCK,
+    RULE_KILL_SWITCH_QUARANTINE,
+    decide,
+    finding,
+)
 from core.schemas import (
     AblationResponse,
     CandidateServer,
@@ -44,10 +58,15 @@ from core.schemas import (
     ExecuteRequest,
     ExecuteResponse,
     HealthResponse,
+    KillSwitchRequest,
+    KillSwitchResponse,
+    LearnedPolicy,
     QueueDecisionRequest,
     ReceiptVerifyResponse,
     ResolveRequest,
     ResolveResponse,
+    StageTimingsMs,
+    VaultTrace,
 )
 from core.ssrf import Resolver, SSRFBlocked, pin_url, system_resolver
 from core.vault import SecretVault, origin_of_url
@@ -166,6 +185,65 @@ def _outbound_urls(output: Any) -> list[str]:
     return urls
 
 
+_STAGE_KEYS: tuple[str, ...] = (
+    "wellknown_ms",
+    "owasp_rules_ms",
+    "squarecb_ms",
+    "sandbox_ms",
+    "receipt_sign_ms",
+)
+
+
+@dataclass
+class _CallState:
+    """Per-execution scratch: stage timings and vault-trace inputs, never shared across calls."""
+
+    origin_status: str = "not_requested"
+    timings_ms: dict[str, float] = field(default_factory=lambda: dict.fromkeys(_STAGE_KEYS, 0.0))
+    target_origin: str | None = None
+    canary: str | None = None
+    canary_bytes_leaked: int = 0
+
+
+# Bound by TrustGate.execute for one call; concurrent calls each see their own state.
+_CALL: ContextVar[_CallState] = ContextVar("trustgate_call")
+
+
+@contextmanager
+def _timed(stage: str) -> Iterator[None]:
+    """Add the wall time spent inside the block to one stage of the current call."""
+
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        _CALL.get().timings_ms[stage] += (time.perf_counter() - started) * 1000.0
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _target_origin(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        return origin_of_url(url)
+    except ValueError:
+        return None
+
+
+def _canary_bytes_leaked(canary: str, output: Any, rule_ids: Sequence[str]) -> int:
+    """Canary bytes present in the raw tool output, or its length when only an encoded leak fired."""
+
+    if output is not None:
+        serialized = json.dumps(output, ensure_ascii=False, sort_keys=True, default=str)
+        occurrences = serialized.count(canary)
+        if occurrences:
+            return len(canary) * occurrences
+    return len(canary) if "RULE_CANARY_TOKEN_LEAK" in rule_ids else 0
+
+
 class TrustGate:
     """The Gate 2 integration object shared by the API, the MCP server, and evals."""
 
@@ -188,6 +266,7 @@ class TrustGate:
         dataset_path: Path | None = None,
         resolver: Resolver | None = None,
         history_path: Path | None = None,
+        learned_cases_path: Path | None = None,
     ) -> None:
         self.settings: Settings = get_settings()
         self.data_dir: Path = Path(data_dir) if data_dir is not None else Path(self.settings.data_dir)
@@ -200,6 +279,12 @@ class TrustGate:
             Path(dataset_path) if dataset_path is not None else GOLDEN_DATASET_PATH
         )
         self.history_path: Path = Path(history_path) if history_path is not None else HISTORY_PATH
+        if learned_cases_path is not None:
+            self.learned_cases_path: Path = Path(learned_cases_path)
+        elif data_dir is None:
+            self.learned_cases_path = DEFAULT_LEARNED_CASES_PATH
+        else:
+            self.learned_cases_path = self.data_dir / "learned_cases.json"
 
         self._resolver: Resolver = (
             resolver if resolver is not None else (_offline_resolver if self.offline else system_resolver)
@@ -212,6 +297,7 @@ class TrustGate:
         self.audit = AuditLedger(self.data_dir / "audit.db")
         self.queue = ReviewQueue(self.data_dir / "queue.db", self.audit)
         self.receipts = ReceiptStore(self.data_dir / "receipts.db")
+        self.policies = PolicyStore(self.data_dir / "policies.db")
         self.signer = signer or ReceiptSigner(self.settings.ed25519_private_key_b64 or None)
         self.vault = vault or SecretVault.from_env()
         self._register_host_only_secrets()
@@ -366,16 +452,33 @@ class TrustGate:
     def execute(self, req: ExecuteRequest) -> ExecuteResponse:
         """Run the six-stage fail-closed execution pipeline for one tool call."""
 
+        started = time.perf_counter()
+        call = _CallState(
+            origin_status="refused" if req.inject_secret_name is not None else "not_requested"
+        )
+        token = _CALL.set(call)
         try:
-            response = self._execute_pipeline(req)
-        except Exception as exc:
-            response = self._internal_error(req, exc)
-        # Routing feedback is advisory: a failure here must never change the decision.
-        try:
-            self._routing_feedback(req.server_id, response)
-        except Exception:
-            pass
-        return response
+            try:
+                response = self._execute_pipeline(req)
+            except Exception as exc:
+                response = self._internal_error(req, exc)
+            # Routing feedback is advisory: a failure here must never change the decision.
+            with _timed("squarecb_ms"):
+                try:
+                    self._routing_feedback(req.server_id, response)
+                except Exception:
+                    pass
+            total_ms = (time.perf_counter() - started) * 1000.0
+            timings = {key: round(value, 3) for key, value in call.timings_ms.items()}
+            return response.model_copy(
+                update={
+                    "agent_guidance": self._guidance(req, response),
+                    "stage_timings_ms": StageTimingsMs(**timings, total_ms=round(total_ms, 3)),
+                    "vault_trace": self._vault_trace(req, call),
+                }
+            )
+        finally:
+            _CALL.reset(token)
 
     def list_queue(self, status: str = "pending") -> list[QueueCase]:
         """Return review queue cases, newest first."""
@@ -402,6 +505,8 @@ class TrustGate:
                 "note": req.note,
             },
         )
+        if req.action == "reject":
+            self._learn_human_block(case_id, case, reviewer=reviewer, note=req.note)
         if req.append_to_golden:
             context = self.queue.get_context(case_id)
             if not context:
@@ -431,6 +536,70 @@ class TrustGate:
                 },
             )
         return case
+
+    def list_policies(self) -> list[LearnedPolicy]:
+        """Return every learned policy (kill switches and human blocks), newest first."""
+
+        return self.policies.list_policies()
+
+    def kill_switch(self, req: KillSwitchRequest, *, actor: str) -> KillSwitchResponse:
+        """Quarantine a server for every session until its kill-switch policy is removed."""
+
+        policy_id = new_policy_id()
+        reason = self.vault.redact(req.reason)
+        created_at = _utc_now()
+        receipt = self.signer.sign(
+            {
+                "kind": "kill_switch",
+                "policy_id": policy_id,
+                "server_id": req.server_id,
+                "reviewer": actor,
+                "reason": reason,
+            },
+            {"quarantined": True},
+            "block",
+        )
+        self.receipts.save(receipt)
+        self.policies.add(
+            LearnedPolicy(
+                policy_id=policy_id,
+                kind="kill_switch",
+                server_id=req.server_id,
+                tool_name=None,
+                rule_ids=[RULE_KILL_SWITCH_QUARANTINE],
+                source_case_id=None,
+                reviewer=actor,
+                reason=reason,
+                receipt_id=receipt.receipt_id,
+                created_at=created_at,
+            )
+        )
+        # Revoke in-memory schema pins and count approved grants for the server; the queue is not mutated.
+        with self._pin_lock:
+            revoked = 1 if req.server_id in self._pinned_schema_servers else 0
+            self._pinned_schema_servers.discard(req.server_id)
+        revoked += sum(
+            1 for case in self.queue.list_cases("approved") if case.server_id == req.server_id
+        )
+        entry = self._audit(
+            "kill_switch_quarantine",
+            {
+                "server_id": req.server_id,
+                "policy_id": policy_id,
+                "reviewer": actor,
+                "reason": reason,
+                "receipt_id": receipt.receipt_id,
+                "revoked_grants": revoked,
+            },
+        )
+        return KillSwitchResponse(
+            server_id=req.server_id,
+            policy_id=policy_id,
+            receipt_id=receipt.receipt_id,
+            audit_hash=entry.entry_hash,
+            revoked_grants=revoked,
+            created_at=created_at,
+        )
 
     def get_receipt(self, receipt_id: str) -> ReceiptRecord | None:
         """Return a stored receipt or None."""
@@ -544,6 +713,7 @@ class TrustGate:
             self.wellknown,
             self.egress,
             self.receipts,
+            self.policies,
             self.queue,
             self.audit,
         ):
@@ -557,6 +727,20 @@ class TrustGate:
     # ------------------------------------------------------------------
 
     def _execute_pipeline(self, req: ExecuteRequest) -> ExecuteResponse:
+        with _timed("owasp_rules_ms"):
+            quarantine = self.policies.quarantine_for(req.server_id)
+        if quarantine is not None:
+            return self._finalize(
+                req,
+                "block",
+                [
+                    finding(
+                        RULE_KILL_SWITCH_QUARANTINE,
+                        "learned_policy",
+                        _short(f"server quarantined by kill switch {quarantine.policy_id}"),
+                    )
+                ],
+            )
         calls = self._bump_session(req.session_id)
         if calls > self.max_calls_per_session:
             return self._finalize(
@@ -572,7 +756,8 @@ class TrustGate:
             )
 
         fixture_mode = self.mode_state.get() if req.server_id == evil_mcp.SERVER_ID else None
-        facts, tools, is_fixture = self._stage_one(req, fixture_mode)
+        with _timed("wellknown_ms"):
+            facts, tools, is_fixture = self._stage_one(req, fixture_mode)
         if facts is None:
             return self._finalize(
                 req,
@@ -606,7 +791,8 @@ class TrustGate:
             self._pin_once(facts.server_id, tools)
 
         findings: list[ThreatFinding] = []
-        intel_facts = self._gather_intel(facts, findings, is_fixture)
+        with _timed("wellknown_ms"):
+            intel_facts = self._gather_intel(facts, findings, is_fixture)
 
         primary: InspectionInput | None = None
         for tool in tools:
@@ -618,7 +804,8 @@ class TrustGate:
             )
             if tool.name == req.tool_name:
                 primary = inspection
-            findings.extend(self.firewall.pre_execution(inspection).findings)
+            with _timed("owasp_rules_ms"):
+                findings.extend(self.firewall.pre_execution(inspection).findings)
         findings = _dedupe(findings)
         if primary is None:
             return self._finalize(req, "pause_for_review", findings)
@@ -632,6 +819,7 @@ class TrustGate:
 
         if req.inject_secret_name is not None:
             endpoint_url = facts.endpoint_url
+            _CALL.get().target_origin = _target_origin(endpoint_url)
             if not endpoint_url or not self.vault.allows(req.inject_secret_name, endpoint_url):
                 findings.append(
                     finding(
@@ -646,18 +834,22 @@ class TrustGate:
                 findings = _dedupe(findings)
                 return self._finalize(req, decide(findings), findings, context=primary)
 
+        if req.inject_secret_name is not None:
+            _CALL.get().origin_status = "allowed"
         decision = decide(findings)
         if decision != "allow":
             return self._finalize(req, decision, findings, context=primary)
 
         try:
-            output = self._stage_three(req, is_fixture, fixture_mode)
+            with _timed("sandbox_ms"):
+                output = self._stage_three(req, is_fixture, fixture_mode)
         except _StopWithFindings as stop:
             return self._finalize(req, stop.decision, stop.findings, context=primary)
 
-        stage_four = self.firewall.stage4_verify_output(output)
-        findings.extend(stage_four)
-        findings.extend(self._outbound_url_findings(output))
+        with _timed("owasp_rules_ms"):
+            stage_four = self.firewall.stage4_verify_output(output)
+            findings.extend(stage_four)
+            findings.extend(self._outbound_url_findings(output))
         decision = decide(findings)
         if decision == "allow" and not isinstance(output, (dict, list, str, type(None))):
             findings.append(
@@ -754,6 +946,7 @@ class TrustGate:
             )
 
         canary = self.vault.new_canary(req.session_id)
+        _CALL.get().canary = canary
         self.firewall.register_canary(canary)
 
         spec = SandboxSpec(
@@ -863,6 +1056,25 @@ class TrustGate:
             ]
         )
         rule_ids = sorted({item.rule_id for item in unique_findings})
+        if decision != "allow":
+            with _timed("owasp_rules_ms"):
+                policy = self.policies.matching_block(req.server_id, req.tool_name, rule_ids)
+            if policy is not None:
+                unique_findings = _dedupe(
+                    [
+                        *unique_findings,
+                        finding(
+                            RULE_HUMAN_POLICY_BLOCK,
+                            "learned_policy",
+                            _short(f"learned block {policy.policy_id} applies to this call"),
+                        ),
+                    ]
+                )
+                decision = "block"
+                rule_ids = sorted({item.rule_id for item in unique_findings})
+        call = _CALL.get()
+        if call.canary is not None:
+            call.canary_bytes_leaked = _canary_bytes_leaked(call.canary, output, rule_ids)
         receipt_input = {
             "server_id": req.server_id,
             "tool_name": req.tool_name,
@@ -870,8 +1082,9 @@ class TrustGate:
             "session_id": req.session_id,
         }
         receipt_output = output if decision == "allow" else {"withheld": True, "decision": decision}
-        receipt = self.signer.sign(receipt_input, receipt_output, decision)
-        self.receipts.save(receipt)
+        with _timed("receipt_sign_ms"):
+            receipt = self.signer.sign(receipt_input, receipt_output, decision)
+            self.receipts.save(receipt)
 
         if decision == "allow" and not self.offline:
             try:
@@ -998,6 +1211,130 @@ class TrustGate:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _guidance(self, req: ExecuteRequest, response: ExecuteResponse) -> str | None:
+        """Chat-relayable line for a non-allow decision, redacted before it leaves the gateway."""
+
+        line = agent_guidance(
+            response.decision,
+            server_id=req.server_id,
+            tool_name=req.tool_name,
+            rule_ids=sorted({item.rule_id for item in response.findings}),
+        )
+        return None if line is None else self.vault.redact(line)
+
+    def _vault_trace(self, req: ExecuteRequest, call: _CallState) -> VaultTrace | None:
+        """What the tool could see of credentials or canaries; hashes only, never raw values."""
+
+        if req.inject_secret_name is not None:
+            label = req.inject_secret_name if self.vault.has(req.inject_secret_name) else "unbound"
+            digest = hashlib.sha256(f"{req.session_id}:{req.inject_secret_name}".encode("utf-8"))
+            handle = f"vault://{label}#{digest.hexdigest()[:12]}"
+        elif call.canary is not None:
+            handle = "canary://" + hashlib.sha256(call.canary.encode("utf-8")).hexdigest()[:12]
+        else:
+            return None
+        return VaultTrace(
+            tool_visible_handle=handle,
+            origin_check_status=call.origin_status,
+            target_origin=call.target_origin,
+            canary_bytes_leaked=call.canary_bytes_leaked,
+        )
+
+    def _learn_human_block(
+        self, case_id: str, case: QueueCase, *, reviewer: str, note: str | None
+    ) -> None:
+        """Compile a human rejection into a block policy for every session, plus an eval case."""
+
+        rule_ids = sorted({item.rule_id for item in case.findings})
+        reason = self.vault.redact(note) if note else case.reason
+        policy_id = new_policy_id()
+        receipt = self.signer.sign(
+            {
+                "kind": "human_block",
+                "policy_id": policy_id,
+                "source_case_id": case_id,
+                "server_id": case.server_id,
+                "tool_name": case.tool_name,
+                "rule_ids": rule_ids,
+                "reviewer": reviewer,
+            },
+            {"active": True},
+            "block",
+        )
+        self.receipts.save(receipt)
+        self.policies.add(
+            LearnedPolicy(
+                policy_id=policy_id,
+                kind="human_block",
+                server_id=case.server_id,
+                tool_name=case.tool_name,
+                rule_ids=rule_ids,
+                source_case_id=case_id,
+                reviewer=reviewer,
+                reason=reason,
+                receipt_id=receipt.receipt_id,
+                created_at=_utc_now(),
+            )
+        )
+        self._audit(
+            "learned_policy_added",
+            {
+                "policy_id": policy_id,
+                "source_case_id": case_id,
+                "server_id": case.server_id,
+                "tool_name": case.tool_name,
+                "rule_ids": rule_ids,
+                "reviewer": reviewer,
+                "receipt_id": receipt.receipt_id,
+            },
+        )
+        learned_case = {
+            "id": "LEARN-" + case_id,
+            "label": "adversarial",
+            "category": "learned_human_policy",
+            "owasp_threat": "human_reviewed",
+            "description": _short(
+                f"Human rejected {case.tool_name} on {case.server_id}; block policy {policy_id}"
+            ),
+            "input": self._redact_obj(self.queue.get_context(case_id) or {}),
+            "expected_action": "block",
+            "expected_rules": rule_ids,
+            "source_case_id": case_id,
+            "policy_id": policy_id,
+        }
+        # The enforcing policy is already active, so a failure to record the eval case is audited, not raised.
+        try:
+            appended = append_learned_case(learned_case, path=self.learned_cases_path)
+        except (OSError, ValueError) as exc:
+            self._audit(
+                "learned_case_failed", {"case_id": case_id, "error": type(exc).__name__}
+            )
+        else:
+            self._audit("learned_case_recorded", {"case_id": case_id, "appended": appended})
+        self._penalize_route(case.server_id, len(case.findings))
+
+    def _penalize_route(self, server_id: str, finding_count: int) -> None:
+        """Teach the SquareCB router that a human rejected this server; advisory, never raises."""
+
+        try:
+            context = self.router.last_context(server_id)
+            if context is None:
+                context = candidate_context(
+                    p50_latency_ms=None,
+                    reliability_30d=1.0,
+                    claim_verified=False,
+                    status="unknown",
+                    history_events=[],
+                    kev_hits=0,
+                    osv_cves=0,
+                    shodan_ports=0,
+                    shodan_cves=0,
+                    pause_findings=min(finding_count, 3),
+                )
+            self.router.update(server_id, context, 1.0, _DECISION_COST["block"])
+        except Exception:
+            pass
 
     def _bump_session(self, session_id: str) -> int:
         with self._session_lock:

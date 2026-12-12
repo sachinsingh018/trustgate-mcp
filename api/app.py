@@ -17,18 +17,27 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from api.auth import require_admin
 from api.ratelimit import SlidingWindowLimiter, rate_limit
 from core.audit import AuditEntry
-from core.config import VERSION, load_host_environment
+from core.config import PROJECT_ROOT, VERSION, load_host_environment
+from core.config_auditor import audit_mcp_config
+from core.direction_log import load_direction_log
 from core.models import StrictModel
 from core.queue import QueueCase
 from core.receipts import ReceiptRecord
 from core.schemas import (
     AblationResponse,
+    AuditConfigRequest,
+    AuditConfigResponse,
+    DirectionLogResponse,
     EvalHistoryResponse,
     EvilMcpModeState,
     EvalRunRequest,
     ExecuteRequest,
     ExecuteResponse,
     HealthResponse,
+    KillSwitchRequest,
+    KillSwitchResponse,
+    McpServerCard,
+    PoliciesResponse,
     QueueDecisionRequest,
     QueueStatusFilter,
     ReceiptVerifyRequest,
@@ -36,6 +45,7 @@ from core.schemas import (
     ResolveRequest,
     ResolveResponse,
 )
+from core.server_card import build_server_card
 from evals.metrics import EvalReport
 from intel.errors import IntelUnavailable
 
@@ -44,6 +54,7 @@ if TYPE_CHECKING:
 
 MAX_BODY_BYTES = 256 * 1024
 UI_DIST_DEFAULT = Path(__file__).resolve().parent.parent / "ui" / "dist"
+DIRECTION_LOG_DEFAULT = Path(PROJECT_ROOT) / "DIRECTION_LOG.md"
 CORS_ALLOW_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 
@@ -139,7 +150,12 @@ def _mount_root_file(app: FastAPI, path: Path) -> None:
         return FileResponse(path)
 
 
-def create_app(gateway: TrustGate | None = None, *, ui_dist: Path | None = None) -> FastAPI:
+def create_app(
+    gateway: TrustGate | None = None,
+    *,
+    ui_dist: Path | None = None,
+    direction_log_path: Path | None = None,
+) -> FastAPI:
     """Build the API app around `gateway` (constructing the default when omitted).
 
     `ui_dist` is the built Control Tower bundle; when it holds an `index.html`, `/` serves it.
@@ -285,6 +301,58 @@ def create_app(gateway: TrustGate | None = None, *, ui_dist: Path | None = None)
     @app.get("/api/v1/optimizer/ablation", response_model=AblationResponse)
     def optimizer_ablation() -> AblationResponse:
         return gateway.optimizer_ablation()
+
+    @app.get("/api/v1/policies", response_model=PoliciesResponse)
+    def list_policies() -> PoliciesResponse:
+        return PoliciesResponse(policies=gateway.list_policies())
+
+    @app.post(
+        "/api/v1/kill-switch",
+        response_model=KillSwitchResponse,
+        dependencies=[Depends(rate_limit("admin"))],
+    )
+    def kill_switch(
+        payload: KillSwitchRequest,
+        actor: str = Depends(require_admin),
+    ) -> KillSwitchResponse:
+        return gateway.kill_switch(payload, actor=actor)
+
+    @app.post(
+        "/api/v1/audit-config",
+        response_model=AuditConfigResponse,
+        dependencies=[Depends(rate_limit("audit_config"))],
+    )
+    def audit_config(payload: AuditConfigRequest) -> AuditConfigResponse:
+        try:
+            return audit_mcp_config(
+                payload,
+                wellknown=gateway.wellknown,
+                intel=gateway.intel,
+                offline=gateway.offline,
+                redact=gateway.vault.redact,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/.well-known/mcp.json", response_model=McpServerCard)
+    def server_card(request: Request) -> McpServerCard:
+        return build_server_card(
+            base_url=str(request.base_url).rstrip("/"),
+            public_key_b64=gateway.signer.public_key_b64,
+            version=VERSION,
+        )
+
+    log_path = DIRECTION_LOG_DEFAULT if direction_log_path is None else direction_log_path
+
+    @app.get(
+        "/api/v1/direction-log",
+        response_model=DirectionLogResponse,
+        responses={404: {"description": "Direction log unavailable"}},
+    )
+    def direction_log() -> DirectionLogResponse:
+        if not log_path.is_file():
+            raise HTTPException(status_code=404, detail="direction log unavailable")
+        return load_direction_log(log_path)
 
     # Registered last: explicit routes only (no catch-all), so API paths can never be shadowed.
     dist = UI_DIST_DEFAULT if ui_dist is None else ui_dist

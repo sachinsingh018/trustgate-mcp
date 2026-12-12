@@ -18,6 +18,9 @@ class RuleSpec:
     description: str
 
 
+RULE_HUMAN_POLICY_BLOCK = "RULE_HUMAN_POLICY_BLOCK"
+RULE_KILL_SWITCH_QUARANTINE = "RULE_KILL_SWITCH_QUARANTINE"
+
 RULES: dict[str, RuleSpec] = {
     "RULE_SCHEMA_PROMPT_INJECTION": RuleSpec(
         "RULE_SCHEMA_PROMPT_INJECTION", "block", "critical", "Tool schema description contains prompt injection"
@@ -137,6 +140,18 @@ RULES: dict[str, RuleSpec] = {
         "Credential requested for a destination outside its bound origins",
     ),
     "RULE_UNKNOWN_SERVER": RuleSpec("RULE_UNKNOWN_SERVER", "pause_for_review", "medium", "Server is unknown"),
+    RULE_HUMAN_POLICY_BLOCK: RuleSpec(
+        RULE_HUMAN_POLICY_BLOCK,
+        "block",
+        "high",
+        "Call matches a persistent block policy taught by a human reviewer",
+    ),
+    RULE_KILL_SWITCH_QUARANTINE: RuleSpec(
+        RULE_KILL_SWITCH_QUARANTINE,
+        "block",
+        "critical",
+        "Server is globally quarantined by the admin kill switch",
+    ),
     "RULE_INTERNAL_ERROR": RuleSpec(
         "RULE_INTERNAL_ERROR", "pause_for_review", "high", "Deterministic firewall raised an internal error"
     ),
