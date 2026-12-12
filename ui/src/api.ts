@@ -468,14 +468,22 @@ export const api = {
     request<EvilMcpModeState>("/api/v1/evil-mcp/mode", { method: "POST", body: { mode }, token }),
   getReceipt: (receiptId: string) =>
     request<ReceiptRecord>(`/api/v1/receipts/${encodeURIComponent(receiptId)}`),
-  verifyReceipt: (receiptId: string) =>
-    request<ReceiptVerifyResponse>("/api/v1/receipts/verify", {
-      method: "POST",
-      body: { receipt_id: receiptId },
-    }),
+  verifyReceipt: async (receiptId: string) => {
+    const path = "/api/v1/receipts/verify";
+    const result = await request<ReceiptVerifyResponse>(path, { method: "POST", body: { receipt_id: receiptId } });
+    // A truthy string such as "false" is not evidence, nor is verification of another receipt.
+    if (result.receipt_id !== receiptId || typeof result.signature_valid !== "boolean" ||
+        typeof result.rekor_verified !== "boolean") throw new ApiError(502, path);
+    return result;
+  },
   audit: (limit = 100, signal?: AbortSignal) =>
     request<{ entries: AuditEntry[] }>(`/api/v1/audit?limit=${limit}`, { signal }),
-  verifyAudit: () => request<AuditVerifyResponse>("/api/v1/audit/verify"),
+  verifyAudit: async () => {
+    const path = "/api/v1/audit/verify";
+    const result = await request<AuditVerifyResponse>(path);
+    if (typeof result.valid !== "boolean") throw new ApiError(502, path);
+    return result;
+  },
   runEvals: (token: string) => request<EvalReport>("/api/v1/evals/run", { method: "POST", body: {}, token }),
   latestEval: (signal?: AbortSignal) => request<EvalReport>("/api/v1/evals/latest", { signal }),
   evalHistory: (signal?: AbortSignal) => request<EvalHistoryResponse>("/api/v1/evals/history", { signal }),
@@ -492,10 +500,25 @@ export const api = {
   runAgent: (body: AgentRunRequest, signal?: AbortSignal) =>
     request<AgentRunResponse>("/api/v1/agent/run", { method: "POST", body, signal }),
   /** Public: unprotected raw MCP vs TrustGate on the same EvilMCP call. */
-  runRace: (mode: RaceMode, signal?: AbortSignal) =>
-    request<RaceResponse>("/api/v1/race", { method: "POST", body: { mode }, signal }),
+  runRace: async (mode: RaceMode, signal?: AbortSignal) => {
+    const path = "/api/v1/race";
+    const result = await request<RaceResponse>(path, { method: "POST", body: { mode }, signal });
+    for (const track of [result.trustgate, result.unprotected]) {
+      if (!track || (track.receipt_verified !== undefined && typeof track.receipt_verified !== "boolean")) {
+        throw new ApiError(502, path);
+      }
+    }
+    return result;
+  },
   /** Public: 3-step Lethal Trifecta chain in a fresh isolated session. */
-  runTaintDemo: (signal?: AbortSignal) => request<TaintDemoResponse>("/api/v1/taint/demo", { method: "POST", signal }),
+  runTaintDemo: async (signal?: AbortSignal) => {
+    const path = "/api/v1/taint/demo";
+    const result = await request<TaintDemoResponse>(path, { method: "POST", signal });
+    if (result.receipt_signature_valid !== undefined && typeof result.receipt_signature_valid !== "boolean") {
+      throw new ApiError(502, path);
+    }
+    return result;
+  },
 };
 
 const TOKEN_KEY = "trustgate.adminToken";
