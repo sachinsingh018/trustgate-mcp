@@ -1,5 +1,6 @@
 // Shared Mission Control primitives. Panels compose these; do not fork the palette.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useAuth } from "../auth";
 import type { Decision, Severity, ThreatFinding } from "../api";
 
 export type Tone = "safe" | "pause" | "threat" | "signal" | "muted";
@@ -35,28 +36,43 @@ export const SEVERITY_TONE: Record<Severity, Tone> = {
   critical: "threat",
 };
 
+/** Calm content card: plain-English title and one-line subtitle, generous padding. */
 export function Panel(props: {
   id?: string;
-  index: string;
   title: string;
-  kicker?: ReactNode;
+  subtitle?: ReactNode;
   actions?: ReactNode;
   className?: string;
+  bodyClassName?: string;
   children: ReactNode;
 }) {
+  const headingId = props.id ? `${props.id}-title` : undefined;
   return (
     <section
       id={props.id}
-      className={`relative flex flex-col rounded-xl border border-ink-700 bg-ink-900/80 shadow-[0_0_0_1px_rgb(0_0_0/0.4),0_20px_40px_-20px_rgb(0_0_0/0.8)] backdrop-blur ${props.className ?? ""}`}
+      aria-labelledby={headingId}
+      className={`flex min-w-0 flex-col rounded-2xl border border-ink-700/70 bg-ink-900/70 ${props.className ?? ""}`}
     >
-      <header className="flex flex-wrap items-center gap-3 border-b border-ink-700 px-4 py-3">
-        <span className="font-mono text-[11px] tracking-widest text-ink-400">{props.index}</span>
-        <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-ink-100">{props.title}</h2>
-        {props.kicker ? <div className="text-xs text-ink-400">{props.kicker}</div> : null}
-        {props.actions ? <div className="ml-auto flex items-center gap-2">{props.actions}</div> : null}
+      <header className="flex items-start gap-4 px-5 pt-5">
+        <div className="min-w-0 flex-1">
+          <h2 id={headingId} className="text-[15px] font-semibold tracking-tight text-ink-100">
+            {props.title}
+          </h2>
+          {props.subtitle ? <p className="mt-1 text-[13px] leading-5 text-ink-400">{props.subtitle}</p> : null}
+        </div>
+        {props.actions ? <div className="flex shrink-0 items-center gap-2">{props.actions}</div> : null}
       </header>
-      <div className="flex-1 p-4">{props.children}</div>
+      <div className={`flex-1 p-5 ${props.bodyClassName ?? ""}`}>{props.children}</div>
     </section>
+  );
+}
+
+/** Small uppercase section label used inside panels. */
+export function SectionLabel({ children, id }: { children: ReactNode; id?: string }) {
+  return (
+    <h3 id={id} className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-300">
+      {children}
+    </h3>
   );
 }
 
@@ -90,10 +106,11 @@ export function StatusDot({ tone }: { tone: Tone }) {
   return <span className={`tg-live-dot inline-block h-2 w-2 rounded-full ${color[tone]}`} aria-hidden />;
 }
 
-type ButtonVariant = "primary" | "ghost" | "safe" | "threat" | "pause";
+type ButtonVariant = "primary" | "secondary" | "ghost" | "safe" | "threat" | "pause";
 
 const BUTTON_CLASSES: Record<ButtonVariant, string> = {
-  primary: "border-signal/50 bg-signal/15 text-signal hover:bg-signal/25",
+  primary: "border-signal bg-signal text-ink-950 hover:bg-signal/85",
+  secondary: "border-signal/40 bg-signal/10 text-signal hover:bg-signal/20",
   ghost: "border-ink-600 bg-ink-800 text-ink-100 hover:border-ink-400",
   safe: "border-safe/50 bg-safe/15 text-safe hover:bg-safe/25",
   threat: "border-threat/50 bg-threat/15 text-threat hover:bg-threat/25",
@@ -107,6 +124,7 @@ export function Button(props: {
   onClick?: () => void;
   title?: string;
   className?: string;
+  "aria-expanded"?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -115,7 +133,9 @@ export function Button(props: {
       title={props.title}
       onClick={props.onClick}
       disabled={props.disabled || props.busy}
-      className={`inline-flex items-center justify-center gap-2 rounded-md border px-3 py-1.5 text-xs font-semibold tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-50 ${BUTTON_CLASSES[props.variant ?? "ghost"]} ${props.className ?? ""}`}
+      aria-busy={props.busy || undefined}
+      aria-expanded={props["aria-expanded"]}
+      className={`tg-press inline-flex min-h-8 items-center justify-center gap-2 rounded-md border px-3 py-1.5 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-50 ${BUTTON_CLASSES[props.variant ?? "ghost"]} ${props.className ?? ""}`}
     >
       {props.busy ? <Spinner /> : null}
       {props.children}
@@ -147,7 +167,7 @@ export function Hash({ value, head = 10, tail = 6, className }: { value: string;
       type="button"
       onClick={copy}
       title={copied ? "copied" : value}
-      className={`font-mono text-[11px] text-ink-300 hover:text-signal ${className ?? ""}`}
+      className={`rounded-sm font-mono text-[11px] tabular-nums text-ink-300 hover:text-signal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${className ?? ""}`}
     >
       {copied ? "copied" : short}
     </button>
@@ -177,14 +197,14 @@ export function Stat(props: { label: string; value: ReactNode; tone?: Tone; hint
   };
   return (
     <div className="flex min-w-0 flex-col">
-      <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">{props.label}</span>
-      <span className={`font-mono text-lg font-semibold leading-6 ${valueTone[props.tone ?? "muted"]}`}>{props.value}</span>
+      <span className="text-[12px] text-ink-400">{props.label}</span>
+      <span className={`font-mono text-lg font-semibold leading-6 tabular-nums ${valueTone[props.tone ?? "muted"]}`}>{props.value}</span>
       {props.hint ? <span className="truncate text-[10px] text-ink-400">{props.hint}</span> : null}
     </div>
   );
 }
 
-/** Polls `load` every `intervalMs` (and when `deps` change). Aborts in-flight calls on unmount. */
+/** Polls `load` every `intervalMs` and on `deps` change (`null` loads once per change). Aborts on unmount; skips ticks while the page is hidden. */
 export function usePoll<T>(
   load: (signal: AbortSignal) => Promise<T>,
   intervalMs: number | null,
@@ -200,7 +220,15 @@ export function usePoll<T>(
   useEffect(() => {
     const ctrl = new AbortController();
     let timer: number | undefined;
+    const schedule = () => {
+      if (intervalMs !== null && !ctrl.signal.aborted) timer = window.setTimeout(run, intervalMs);
+    };
     const run = async () => {
+      // Background tabs skip scheduled polls so an idle page never burns the per-client rate limit.
+      if (timer !== undefined && document.visibilityState === "hidden") {
+        schedule();
+        return;
+      }
       setLoading(true);
       try {
         const value = await loadRef.current(ctrl.signal);
@@ -213,7 +241,7 @@ export function usePoll<T>(
       } finally {
         if (!ctrl.signal.aborted) {
           setLoading(false);
-          if (intervalMs !== null) timer = window.setTimeout(run, intervalMs);
+          schedule();
         }
       }
     };
@@ -230,4 +258,123 @@ export function usePoll<T>(
 
 export function pct(value: number, digits = 1): string {
   return `${(value * 100).toFixed(digits)}%`;
+}
+
+/** Debounces a callback so bursts (for example a 6-attack sweep) collapse into one trailing call. */
+export function useDebouncedCallback(fn: () => void, waitMs: number): () => void {
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return useCallback(() => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => fnRef.current(), waitMs);
+  }, [waitMs]);
+}
+
+/**
+ * Controlled disclosure popover: Escape or an outside click closes it (Escape returns focus to the trigger);
+ * opening moves focus to the first focusable control inside.
+ */
+export function Popover(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  trigger: ReactNode;
+  triggerLabel: string;
+  triggerClassName: string;
+  panelLabel: string;
+  widthClass?: string;
+  children: ReactNode;
+}) {
+  const { open, onOpenChange } = props;
+  const panelId = useId();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const first = panelRef.current?.querySelector<HTMLElement>(
+      "input, button, select, textarea, a[href], [tabindex]:not([tabindex='-1'])",
+    );
+    first?.focus();
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) onOpenChange(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onOpenChange(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, onOpenChange]);
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={props.triggerLabel}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        onClick={() => onOpenChange(!open)}
+        className={props.triggerClassName}
+      >
+        {props.trigger}
+      </button>
+      {open ? (
+        <div
+          id={panelId}
+          ref={panelRef}
+          role="dialog"
+          aria-label={props.panelLabel}
+          className={`tg-popover absolute right-0 top-full z-40 mt-2 max-w-[calc(100vw-2rem)] rounded-xl border border-ink-700 bg-ink-900 p-4 shadow-[0_24px_48px_-12px_rgb(0_0_0/0.8)] ${props.widthClass ?? "w-80"}`}
+        >
+          {props.children}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Inline prompt on an admin-only action while locked: one click opens the header Admin Auth popover. */
+export function UnlockPrompt({ action }: { action: string }) {
+  const { hasToken, requestUnlock } = useAuth();
+  if (hasToken) return null;
+  return (
+    <button
+      type="button"
+      onClick={requestUnlock}
+      className="tg-press inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-ink-300 hover:text-signal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+    >
+      <LockIcon />
+      <span>Unlock to {action}</span>
+    </button>
+  );
+}
+
+export function LockIcon({ open = false }: { open?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d={open ? "M8 11V7a4 4 0 0 1 7.8-1.3" : "M8 11V7a4 4 0 0 1 8 0v4"} />
+    </svg>
+  );
 }

@@ -1,19 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, ApiError, errorMessage } from "../api";
 import type { EvalHistorySnapshot, EvalReport } from "../api";
-import { Badge, Button, Empty, ErrorBanner, Hash, Panel, Spinner, Stat, pct, usePoll } from "./ui";
+import { Badge, Button, Empty, ErrorBanner, Hash, Panel, Spinner, Stat, UnlockPrompt, pct, usePoll } from "./ui";
 
 const COLORS = {
   crimson: "#ef4444",
   emerald: "#10b981",
   sky: "#38bdf8",
-  axis: "#6b7c96",
+  axis: "#8596b0",
   grid: "#1e2a3d",
   tooltipBg: "#0b111c",
 } as const;
 
-const AXIS_TICK = { fill: COLORS.axis, fontSize: 10 } as const;
+const AXIS_TICK = { fill: COLORS.axis, fontSize: 11 } as const;
 const TOOLTIP_STYLE = { background: COLORS.tooltipBg, border: `1px solid ${COLORS.grid}` } as const;
 
 const PHASE_ORDER: Record<EvalHistorySnapshot["phase"], number> = { before: 0, after: 1 };
@@ -219,34 +219,52 @@ export default function RedBlueChart({
   } else {
     historyBody = (
       <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-ink-300">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block h-0.5 w-3 bg-threat" aria-hidden />
+              Bypass rate
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block h-0.5 w-3 bg-safe" aria-hidden />
+              Benign precision
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block h-0.5 w-3 border-t border-dashed border-signal" aria-hidden />
+              Adversarial recall
+            </span>
+          </div>
+          <Badge tone="safe" mono>
+            invariant: 0.0% false clearance
+          </Badge>
+        </div>
+
         <ResponsiveContainer width="100%" height={240}>
-          <LineChart data={series.rows} margin={{ top: 12, right: 16, bottom: 4, left: 0 }}>
+          <LineChart data={series.rows} margin={{ top: 14, right: 20, bottom: 8, left: 4 }}>
             <CartesianGrid stroke={COLORS.grid} strokeDasharray="3 3" vertical={false} />
-            <XAxis dataKey="label" interval={0} tick={AXIS_TICK} stroke={COLORS.grid} tickLine={false} />
+            <XAxis
+              dataKey="label"
+              interval={0}
+              padding={{ left: 24, right: 24 }}
+              tickMargin={10}
+              tick={AXIS_TICK}
+              stroke={COLORS.grid}
+              tickLine={false}
+            />
             <YAxis
               domain={[0, 100]}
+              ticks={[0, 25, 50, 75, 100]}
               tickFormatter={(v: number) => `${v}%`}
               tick={AXIS_TICK}
               stroke={COLORS.grid}
+              tickLine={false}
               width={44}
             />
             <Tooltip
               content={(p) => <SnapshotTooltip active={p.active} label={p.label} rows={series.rows} />}
               cursor={{ stroke: COLORS.grid }}
             />
-            <Legend wrapperStyle={{ fontSize: 11, color: COLORS.axis }} />
-            <ReferenceLine
-              y={0}
-              stroke={COLORS.emerald}
-              strokeDasharray="2 4"
-              label={{
-                value: "invariant: 0% false clearance",
-                position: "insideTopRight",
-                dy: -10,
-                fill: COLORS.emerald,
-                fontSize: 10,
-              }}
-            />
+            <ReferenceLine y={0} stroke={COLORS.emerald} strokeDasharray="4 4" strokeWidth={1.5} />
             <Line
               dataKey="bypass"
               name="Bypass rate (false clearance)"
@@ -254,6 +272,7 @@ export default function RedBlueChart({
               stroke={COLORS.crimson}
               strokeWidth={2}
               dot={{ r: 3, fill: COLORS.crimson, strokeWidth: 0 }}
+              isAnimationActive={false}
             />
             <Line
               dataKey="precision"
@@ -262,6 +281,7 @@ export default function RedBlueChart({
               stroke={COLORS.emerald}
               strokeWidth={2}
               dot={{ r: 3, fill: COLORS.emerald, strokeWidth: 0 }}
+              isAnimationActive={false}
             />
             <Line
               dataKey="recall"
@@ -271,6 +291,7 @@ export default function RedBlueChart({
               strokeWidth={1.5}
               strokeDasharray="5 4"
               dot={{ r: 2.5, fill: COLORS.sky, strokeWidth: 0 }}
+              isAnimationActive={false}
             />
           </LineChart>
         </ResponsiveContainer>
@@ -298,28 +319,28 @@ export default function RedBlueChart({
   const seconds = (elapsedMs / 1000).toFixed(1);
 
   return (
-    <Panel index="04" title="Red Team vs Blue Team" kicker="self-improvement loop" className={className}>
-      <div className="flex flex-col gap-4">
-        <p className="text-xs leading-5 text-ink-400">
-          Each round: the red team probes for bypasses, the blue team adds rules, then the suite re-runs.
-        </p>
-        {historyBody}
+    <Panel
+      id="red-blue"
+      title="Red Team vs. Blue Team Self-Improvement"
+      subtitle="Each round, AI attackers hunt for bypasses, defenders add rules, and all 120 cases re-run. Bypasses end at 0.0%."
+      className={className}
+    >
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        <div className="flex flex-col gap-4 xl:col-span-7">{historyBody}</div>
 
-        <div className="flex flex-col gap-3 border-t border-ink-700 pt-4">
+        <div className="flex flex-col gap-3 border-t border-ink-700/70 pt-5 xl:col-span-5 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0">
           <div className="flex flex-wrap items-center gap-3">
             <Button
               variant="primary"
               busy={running}
               disabled={!canRun}
               onClick={() => void startRun()}
-              title={canRun ? "Run the 120-case eval against the live gateway" : "Set the admin token in the telemetry strip first"}
+              title={canRun ? "Run the 120-case eval against the live gateway" : "Unlock Admin Auth in the header first"}
             >
               {running ? "Running" : "Run Live 120-Case Eval"}
             </Button>
-            {running ? <span className="font-mono text-[11px] text-ink-400">elapsed {seconds}s</span> : null}
-            {!canRun ? (
-              <span className="text-[11px] text-pause">Admin token required: set it in the telemetry strip.</span>
-            ) : null}
+            {running ? <span className="font-mono text-[11px] tabular-nums text-ink-300">elapsed {seconds}s</span> : null}
+            <UnlockPrompt action="run the eval" />
           </div>
           {runError ? <ErrorBanner title="eval run failed" message={runError} /> : null}
           {resultBody}

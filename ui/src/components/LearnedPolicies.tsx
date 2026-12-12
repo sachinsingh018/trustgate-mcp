@@ -1,9 +1,8 @@
 // Learned human policies (herd immunity): every human reject and kill switch compiles into a block rule shared by all sessions and agents.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { api, errorMessage, type LearnedPolicy } from "../api";
-import { Badge, Empty, ErrorBanner, Hash, Spinner, usePoll } from "./ui";
+import { Badge, ErrorBanner, Hash, Spinner, usePoll } from "./ui";
 
-const POLL_MS = 5000;
 const RELATIVE_TICK_MS = 15000;
 
 interface LearnedPoliciesProps {
@@ -11,36 +10,45 @@ interface LearnedPoliciesProps {
 }
 
 export default function LearnedPolicies({ ledgerTick }: LearnedPoliciesProps) {
-  const policies = usePoll((s) => api.policies(s), POLL_MS, [ledgerTick]);
+  // Policies only change when the ledger does, so refresh on ledger ticks instead of polling.
+  const policies = usePoll((s) => api.policies(s), null, [ledgerTick]);
   const now = useNow(RELATIVE_TICK_MS);
   const list = policies.data?.policies ?? [];
+  const empty = policies.data !== null && list.length === 0;
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <SectionLabel>Learned Human Policies (Herd Immunity)</SectionLabel>
-        {policies.data ? <Badge tone="muted" mono>{list.length} compiled</Badge> : null}
+    <section
+      aria-labelledby="learned-policies-title"
+      className={`rounded-2xl border border-ink-700/70 bg-ink-900/70 ${empty ? "px-5 py-4" : "p-5"}`}
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 id="learned-policies-title" className="text-[15px] font-semibold tracking-tight text-ink-100">
+          Learned Human Policies
+        </h2>
+        {policies.data ? (
+          <span className="rounded-full bg-ink-800 px-2 py-0.5 font-mono text-[11px] text-ink-300">{list.length}</span>
+        ) : policies.error === null ? (
+          <Spinner />
+        ) : null}
+        <p className="basis-full text-[13px] leading-5 text-ink-400">
+          {empty
+            ? "None yet. Reject a held call once and TrustGate blocks it for every agent from then on."
+            : "Rejected once, blocked everywhere: each rule applies across all sessions and agents."}
+        </p>
       </div>
-      <p className="text-[11px] text-ink-400">
-        Rejected once, blocked everywhere: applies across all sessions and agents.
-      </p>
-      {policies.error ? <ErrorBanner message={errorMessage(policies.error)} title="policies unavailable" /> : null}
-      {policies.data === null && policies.error === null ? (
-        <div className="flex items-center gap-2 text-xs text-ink-400">
-          <Spinner /> loading policies
+      {policies.error ? (
+        <div className="mt-3">
+          <ErrorBanner message={errorMessage(policies.error)} title="policies unavailable" />
         </div>
       ) : null}
-      {policies.data && list.length === 0 ? (
-        <Empty>No learned policies yet. Reject a flagged case or fire a kill switch to teach the gateway.</Empty>
-      ) : null}
       {list.length > 0 ? (
-        <ul className="tg-scroll flex max-h-[280px] flex-col gap-2 overflow-y-auto pr-1">
+        <ul className="mt-4 flex flex-col gap-2">
           {list.map((p) => (
             <PolicyRow key={p.policy_id} policy={p} now={now} />
           ))}
         </ul>
       ) : null}
-    </div>
+    </section>
   );
 }
 
@@ -50,7 +58,7 @@ function PolicyRow({ policy: p, now }: { policy: LearnedPolicy; now: number }) {
   const inactive = p.active === false;
   return (
     <li
-      className={`rounded-md border bg-ink-850 px-3 py-2 ${kill ? "border-threat/50" : "border-ink-700"} ${inactive ? "opacity-60" : ""}`}
+      className={`rounded-lg border bg-ink-850/50 px-3 py-2.5 ${kill ? "border-threat/40" : "border-ink-700/60"} ${inactive ? "opacity-60" : ""}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={kill ? "threat" : "pause"} mono>
@@ -59,7 +67,7 @@ function PolicyRow({ policy: p, now }: { policy: LearnedPolicy; now: number }) {
         {inactive ? <Badge tone="muted" mono>inactive</Badge> : null}
         <span className="min-w-0 break-all font-mono text-xs text-ink-100">
           {p.server_id}
-          <span className="px-1 text-ink-500">/</span>
+          <span className="px-1 text-ink-400">/</span>
           <span className="text-signal">{p.tool_name ?? "all tools"}</span>
         </span>
         <time dateTime={p.created_at} title={p.created_at} className="ml-auto font-mono text-[11px] text-ink-400">
@@ -71,7 +79,7 @@ function PolicyRow({ policy: p, now }: { policy: LearnedPolicy; now: number }) {
       </p>
       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-ink-400">
         <span className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[10px] uppercase tracking-wider text-ink-500">rules</span>
+          <span className="text-[10px] uppercase tracking-wider text-ink-400">rules</span>
           {ruleIds.length > 0 ? (
             ruleIds.map((r) => (
               <Badge key={r} tone="muted" mono>
@@ -86,16 +94,12 @@ function PolicyRow({ policy: p, now }: { policy: LearnedPolicy; now: number }) {
           by <span className="text-ink-300">{p.reviewer}</span>
         </span>
         <span className="flex items-center gap-1.5">
-          <span className="text-[10px] uppercase tracking-wider text-ink-500">receipt</span>
+          <span className="text-[10px] uppercase tracking-wider text-ink-400">receipt</span>
           <Hash value={p.receipt_id} head={10} tail={6} />
         </span>
       </div>
     </li>
   );
-}
-
-function SectionLabel({ children }: { children: ReactNode }) {
-  return <h3 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-300">{children}</h3>;
 }
 
 function useNow(intervalMs: number): number {

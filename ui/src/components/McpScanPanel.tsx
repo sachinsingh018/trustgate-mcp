@@ -1,4 +1,4 @@
-// Panel 05: paste an MCP client config, get an A to F trust scorecard and a TrustGate-wrapped copy.
+// Scan tab: paste an MCP client config, get an A to F trust scorecard and a TrustGate-wrapped copy.
 import { Fragment, useId, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { api, errorMessage, type AuditConfigResponse, type ServerAudit, type TrustGrade } from "../api";
 import { Badge, Button, Empty, ErrorBanner, FindingBadge, Panel, Spinner, toneClasses, type Tone } from "./ui";
@@ -178,19 +178,33 @@ export default function McpScanPanel({ className }: { className?: string }) {
   };
 
   return (
-    <Panel index="05" title="Scan My mcp.json" kicker="config auditor" className={className}>
-      <div className="grid gap-4 lg:grid-cols-12">
-        <div className="flex min-w-0 flex-col gap-3 lg:col-span-5">
+    <div className={`grid grid-cols-1 items-start gap-5 xl:grid-cols-12 ${className ?? ""}`}>
+      <Panel
+        id="scan-input"
+        title="Your MCP config"
+        subtitle="Paste the mcp.json from Claude Desktop, Cursor or similar. Nothing in it is run or fetched."
+        className="xl:col-span-5"
+      >
+        <div className="flex min-w-0 flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="threat" onClick={() => loadSample(RISKY_SAMPLE)}>
-              Risky Dev Setup
-            </Button>
-            <Button variant="safe" onClick={() => loadSample(HARDENED_SAMPLE)}>
-              Hardened Setup
-            </Button>
+            <span className="text-xs text-ink-400">Try a sample:</span>
+            <button
+              type="button"
+              onClick={() => loadSample(RISKY_SAMPLE)}
+              className="tg-press rounded-full border border-ink-600 px-3 py-1 text-xs text-ink-200 hover:border-ink-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+            >
+              Risky dev setup
+            </button>
+            <button
+              type="button"
+              onClick={() => loadSample(HARDENED_SAMPLE)}
+              className="tg-press rounded-full border border-ink-600 px-3 py-1 text-xs text-ink-200 hover:border-ink-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+            >
+              Hardened setup
+            </button>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <label htmlFor={textareaId} className="text-[10px] uppercase tracking-[0.16em] text-ink-400">
+            <label htmlFor={textareaId} className="text-[13px] font-medium text-ink-200">
               mcp.json
             </label>
             <span className={`font-mono text-[10px] ${atCap ? "text-threat" : "text-ink-400"}`}>
@@ -204,30 +218,39 @@ export default function McpScanPanel({ className }: { className?: string }) {
             spellCheck={false}
             autoComplete="off"
             placeholder='{"mcpServers": {"name": {"command": "npx", "args": ["-y", "pkg@1.2.3"]}}}'
-            className="tg-scroll min-h-64 w-full resize-y rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-100 placeholder:text-ink-600 focus:border-signal focus:outline-none"
+            className="tg-scroll min-h-80 w-full resize-y rounded-md border border-ink-700 bg-ink-950 p-3 font-mono text-[11px] leading-5 text-ink-100 placeholder:text-ink-400 focus:border-signal focus-visible:outline-2 focus-visible:outline-signal"
           />
           <div className="flex items-center justify-between gap-3">
-            <p className="text-[10px] leading-4 text-ink-400">
-              Nothing in the config is fetched or executed. The pasted text is never logged.
-            </p>
-            <Button variant="primary" busy={scanning} disabled={!canScan} onClick={() => void runScan()}>
-              Scan
+            <p className="text-[11px] leading-4 text-ink-400">The pasted text is never logged.</p>
+            <Button
+              variant="primary"
+              busy={scanning}
+              disabled={!canScan}
+              onClick={() => void runScan()}
+              className="min-h-10 px-5 text-sm"
+            >
+              Scan Config
             </Button>
           </div>
         </div>
+      </Panel>
 
-        <div className="min-w-0 lg:col-span-7">
-          <ScanResults
-            scan={scan}
-            openRows={openRows}
-            onToggleRow={toggleRow}
-            copyState={copyState}
-            onCopy={() => void copyWrapped()}
-            wrappedText={wrappedText}
-          />
-        </div>
-      </div>
-    </Panel>
+      <Panel
+        id="scan-results"
+        title="Trust Scorecard"
+        subtitle="An A to F grade per server, plus a safer copy of your config that routes every call through TrustGate."
+        className="xl:col-span-7"
+      >
+        <ScanResults
+          scan={scan}
+          openRows={openRows}
+          onToggleRow={toggleRow}
+          copyState={copyState}
+          onCopy={() => void copyWrapped()}
+          wrappedText={wrappedText}
+        />
+      </Panel>
+    </div>
   );
 }
 
@@ -242,7 +265,12 @@ interface ScanResultsProps {
 
 function ScanResults({ scan, openRows, onToggleRow, copyState, onCopy, wrappedText }: ScanResultsProps) {
   if (scan.status === "idle") {
-    return <Empty>Paste a config or load a sample, then scan. Every server gets a letter grade.</Empty>;
+    return (
+      <div className="flex min-h-64 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-ink-700 px-6 text-center">
+        <span className="text-sm text-ink-300">Your scorecard will appear here.</span>
+        <span className="text-xs text-ink-400">Load the risky sample and press Scan Config to see a failing grade.</span>
+      </div>
+    );
   }
   if (scan.status === "loading") {
     return (
@@ -321,7 +349,7 @@ function ScanResults({ scan, openRows, onToggleRow, copyState, onCopy, wrappedTe
       )}
 
       <details className="group rounded-lg border border-ink-700 bg-ink-950">
-        <summary className="cursor-pointer px-3 py-2 text-[10px] uppercase tracking-[0.16em] text-ink-300 hover:text-ink-100">
+        <summary className="cursor-pointer rounded-lg px-3 py-2 text-[10px] uppercase tracking-[0.16em] text-ink-300 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal">
           TrustGate-wrapped config preview
         </summary>
         <pre className="tg-scroll max-h-80 overflow-auto border-t border-ink-700 p-3 font-mono text-[11px] leading-5 text-ink-200">
@@ -394,7 +422,7 @@ function ServerRows({
             aria-expanded={open}
             aria-controls={detailId}
             onClick={onToggle}
-            className="rounded-md border border-ink-600 bg-ink-800 px-2 py-0.5 text-[10px] uppercase tracking-wider text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
+            className="tg-press rounded-md border border-ink-600 bg-ink-800 px-2 py-0.5 text-[10px] uppercase tracking-wider text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
           >
             {open ? "Hide" : "Show"}
           </button>

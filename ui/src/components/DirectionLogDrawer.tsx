@@ -41,14 +41,37 @@ function describeError(err: unknown): string {
 export default function DirectionLogDrawer({ onClose }: { onClose: () => void }) {
   const log = usePoll(api.directionLog, null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
+    return () => {
+      previous?.focus();
+    };
   }, []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (event.key === "Tab" && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -59,16 +82,17 @@ export default function DirectionLogDrawer({ onClose }: { onClose: () => void })
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm"
+      className="tg-drawer-backdrop fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="direction-log-title"
-        className="tg-scroll flex h-full w-full max-w-xl flex-col overflow-y-auto border-l border-ink-700 bg-ink-900 shadow-[0_0_60px_-10px_rgb(0_0_0/0.9)]"
+        className="tg-drawer-panel tg-scroll flex h-full w-full max-w-xl flex-col overflow-y-auto border-l border-ink-700 bg-ink-900 shadow-[0_0_60px_-10px_rgb(0_0_0/0.9)]"
       >
         <header className="flex items-center gap-3 border-b border-ink-700 px-5 py-4">
           <div className="min-w-0">
@@ -81,7 +105,7 @@ export default function DirectionLogDrawer({ onClose }: { onClose: () => void })
             ref={closeRef}
             type="button"
             onClick={onClose}
-            className="ml-auto shrink-0 rounded-md border border-ink-600 px-2 py-1 font-mono text-[11px] text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
+            className="tg-press ml-auto shrink-0 rounded-md border border-ink-600 px-2.5 py-1 font-mono text-[11px] text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
           >
             Close (Esc)
           </button>

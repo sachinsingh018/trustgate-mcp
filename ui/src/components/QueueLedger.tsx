@@ -1,5 +1,5 @@
 // Four-eyes review queue plus tamper-evident audit ledger. Both halves poll the live FastAPI backend.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   api,
   errorMessage,
@@ -20,6 +20,7 @@ import {
   Panel,
   SEVERITY_TONE,
   Spinner,
+  UnlockPrompt,
   toneClasses,
   usePoll,
   type Tone,
@@ -33,36 +34,51 @@ type DecisionAction = "approve" | "reject";
 const FILTERS: readonly Filter[] = ["pending", "approved", "rejected", "all"];
 const STATUS_TONE: Record<QueueStatus, Tone> = { pending: "pause", approved: "safe", rejected: "threat" };
 const NOTE_MAX = 500;
-const POLL_MS = 5000;
+const QUEUE_POLL_MS = 15000;
+const AUDIT_POLL_MS = 20000;
+const AUDIT_PREVIEW = 12;
 const RELATIVE_TICK_MS = 15000;
-const TOKEN_HINT = "Admin token required to decide. Set it in the telemetry strip.";
+const TOKEN_HINT = "Unlock Admin Auth in the header to decide.";
 const PUSHBACK_TOP_N = 3;
 
 interface QueueLedgerProps {
   token: string;
   ledgerTick: number;
   onLedgerChange: () => void;
-  className?: string;
+  /** Shared pending count polled once by the app shell. */
+  pendingCount: number | null;
 }
 
-export default function QueueLedger({ token, ledgerTick, onLedgerChange, className }: QueueLedgerProps) {
+export default function QueueLedger({ token, ledgerTick, onLedgerChange, pendingCount }: QueueLedgerProps) {
   return (
-    <Panel
-      index="05"
-      title="Four-Eyes Queue & Audit Ledger"
-      kicker="human override / hash-chained record"
-      className={className}
-    >
-      <div className="flex flex-col gap-6">
-        <QueueSection token={token} ledgerTick={ledgerTick} onLedgerChange={onLedgerChange} />
-        <div className="border-t border-ink-700" />
-        <LearnedPolicies ledgerTick={ledgerTick} />
-        <div className="border-t border-ink-700" />
-        <KillSwitchPanel token={token} ledgerTick={ledgerTick} onLedgerChange={onLedgerChange} />
-        <div className="border-t border-ink-700" />
-        <AuditSection ledgerTick={ledgerTick} />
+    <div className="flex flex-col gap-5">
+      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+        <div className="flex flex-col gap-5 xl:col-span-7">
+          <Panel
+            id="review-queue"
+            title="Four-Eyes Review Queue"
+            subtitle="Calls TrustGate was unsure about wait here. Approve lets one through; reject blocks it for every agent."
+          >
+            <QueueSection
+              token={token}
+              ledgerTick={ledgerTick}
+              onLedgerChange={onLedgerChange}
+              pendingCount={pendingCount}
+            />
+          </Panel>
+          <LearnedPolicies ledgerTick={ledgerTick} />
+        </div>
+        <Panel
+          id="audit-ledger"
+          title="Audit Ledger"
+          subtitle="Every allow, block and human decision, chained by SHA-256 so any edit is detectable."
+          className="xl:col-span-5"
+        >
+          <AuditSection ledgerTick={ledgerTick} />
+        </Panel>
       </div>
-    </Panel>
+      <KillSwitchPanel token={token} ledgerTick={ledgerTick} onLedgerChange={onLedgerChange} />
+    </div>
   );
 }
 
@@ -116,6 +132,18 @@ function prettyPayload(raw: string): string {
   } catch {
     return raw;
   }
+}
+
+/** The backend reason is usually the comma-joined rule ids, already shown as badges; hide it in that case. */
+function showReason(c: QueueCase): boolean {
+  const reason = c.reason.trim();
+  if (reason === "" || reason === "paused for review") return false;
+  const ids = new Set(c.findings.map((f) => f.rule_id));
+  const parts = reason
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return !parts.every((p) => ids.has(p) || p.startsWith("RULE_"));
 }
 
 function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
@@ -216,20 +244,16 @@ function OverridePanel({ c, risk, typed, busy, disabled, onTypedChange, onConfir
   );
 }
 
-function SectionLabel({ children }: { children: ReactNode }) {
-  return <h3 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-300">{children}</h3>;
-}
-
 interface QueueSectionProps {
   token: string;
   ledgerTick: number;
   onLedgerChange: () => void;
+  pendingCount: number | null;
 }
 
-function QueueSection({ token, ledgerTick, onLedgerChange }: QueueSectionProps) {
+function QueueSection({ token, ledgerTick, onLedgerChange, pendingCount }: QueueSectionProps) {
   const [filter, setFilter] = useState<Filter>("pending");
-  const queue = usePoll((s) => api.listQueue(filter, s), POLL_MS, [ledgerTick, filter]);
-  const pendingQueue = usePoll((s) => api.listQueue("pending", s), POLL_MS, [ledgerTick]);
+  const queue = usePoll((s) => api.listQueue(filter, s), QUEUE_POLL_MS, [ledgerTick, filter]);
   const now = useNow(RELATIVE_TICK_MS);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [goldenToggles, setGoldenToggles] = useState<Record<string, boolean>>({});
@@ -239,7 +263,6 @@ function QueueSection({ token, ledgerTick, onLedgerChange }: QueueSectionProps) 
 
   const hasToken = token.trim().length > 0;
   const cases = queue.data?.cases ?? [];
-  const pendingCount = pendingQueue.data ? pendingQueue.data.cases.length : null;
 
   const decide = async (c: QueueCase, action: DecisionAction) => {
     setBusyId(c.case_id);
@@ -274,30 +297,25 @@ function QueueSection({ token, ledgerTick, onLedgerChange }: QueueSectionProps) 
     } finally {
       setBusyId(null);
       queue.reload();
-      pendingQueue.reload();
     }
   };
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <SectionLabel>A. Four-eyes queue</SectionLabel>
-        {pendingCount !== null ? (
-          <Badge tone="pause" mono title="cases currently awaiting human review">
-            {pendingCount} pending
-          </Badge>
-        ) : null}
-        <div role="group" aria-label="Queue filter" className="ml-auto flex flex-wrap gap-1">
+        <span className="text-[13px] text-ink-300">
+          {pendingCount === null ? "Loading" : pendingCount === 0 ? "Nothing waiting" : `${pendingCount} waiting for review`}
+        </span>
+        <UnlockPrompt action="approve or reject" />
+        <div role="group" aria-label="Queue filter" className="ml-auto flex flex-wrap gap-1 rounded-lg bg-ink-950/60 p-0.5">
           {FILTERS.map((f) => (
             <button
               key={f}
               type="button"
               aria-pressed={filter === f}
               onClick={() => setFilter(f)}
-              className={`rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider transition-colors ${
-                filter === f
-                  ? "border-signal/50 bg-signal/15 text-signal"
-                  : "border-ink-700 text-ink-400 hover:text-ink-100"
+              className={`tg-press rounded-md px-2.5 py-1 text-xs capitalize focus-visible:outline-2 focus-visible:outline-signal ${
+                filter === f ? "bg-ink-700 text-ink-100" : "text-ink-400 hover:text-ink-100"
               }`}
             >
               {f}
@@ -306,10 +324,6 @@ function QueueSection({ token, ledgerTick, onLedgerChange }: QueueSectionProps) 
         </div>
       </div>
 
-      <p className="text-[11px] text-ink-400">
-        Approve = human override, the call proceeds. Reject = the call stays blocked.
-      </p>
-      {!hasToken ? <p className="text-[11px] text-pause">{TOKEN_HINT}</p> : null}
       {notice ? (
         <div role="status" className={`rounded-md border px-3 py-2 text-xs ${toneClasses(notice.tone)}`}>
           {notice.text}
@@ -327,7 +341,7 @@ function QueueSection({ token, ledgerTick, onLedgerChange }: QueueSectionProps) 
         cases.length === 0 ? (
           <Empty>{filter === "pending" ? "Queue clear. Nothing awaits human review." : `No ${filter} cases.`}</Empty>
         ) : (
-          <ul className="tg-scroll flex max-h-[320px] flex-col gap-2 overflow-y-auto pr-1">
+          <ul className="flex flex-col gap-3">
             {cases.map((c) => (
               <CaseCard
                 key={c.case_id}
@@ -395,33 +409,28 @@ function CaseCard({
   };
 
   return (
-    <li className="rounded-md border border-ink-700 bg-ink-850 p-3">
+    <li className="rounded-xl border border-ink-700/70 bg-ink-850/50 p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Hash value={c.case_id} head={12} tail={6} />
-        <Badge tone={STATUS_TONE[c.status]} mono>
-          {c.status.toUpperCase()}
+        <span className="font-mono text-[13px] text-ink-100">
+          {c.server_id}
+          <span className="px-1 text-ink-500">/</span>
+          {c.tool_name}
+        </span>
+        <Badge tone={STATUS_TONE[c.status]}>{c.status}</Badge>
+        <Badge tone={SEVERITY_TONE[risk]} title="case risk: highest severity among its findings">
+          {risk} risk
         </Badge>
-        <Badge tone={SEVERITY_TONE[risk]} mono title="case risk: highest severity among its findings">
-          risk {risk}
-        </Badge>
-        <time
-          dateTime={c.created_at}
-          title={c.created_at}
-          className="ml-auto font-mono text-[11px] text-ink-400"
-        >
+        <time dateTime={c.created_at} title={c.created_at} className="ml-auto text-[11px] text-ink-400">
           {relativeTime(c.created_at, now)}
         </time>
       </div>
-
-      <div className="mt-1.5 font-mono text-xs text-ink-100">
-        <span>{c.server_id}</span>
-        <span className="px-1 text-ink-500">/</span>
-        <span className="text-signal">{c.tool_name}</span>
-      </div>
-      <p className="mt-1 text-xs text-ink-300">{c.reason}</p>
+      {showReason(c) ? <p className="mt-2 text-[13px] text-ink-300">{c.reason}</p> : null}
+      {c.findings.length > 0 ? (
+        <p className="mt-2 text-[13px] leading-5 text-ink-300">{topFindings(c.findings)[0]?.message}</p>
+      ) : null}
 
       {c.findings.length > 0 ? (
-        <div className="mt-2 flex flex-wrap gap-1.5">
+        <div className="mt-2.5 flex flex-wrap gap-1.5" aria-label="Rules that fired">
           {c.findings.map((f, i) => (
             <FindingBadge key={`${f.rule_id}-${i}`} finding={f} />
           ))}
@@ -430,6 +439,9 @@ function CaseCard({
 
       {c.decided_at || c.reviewer_note ? (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-ink-400">
+          <span className="flex items-center gap-1">
+            case <Hash value={c.case_id} head={8} tail={4} />
+          </span>
           {c.decided_at ? (
             <time dateTime={c.decided_at} title={c.decided_at}>
               decided {relativeTime(c.decided_at, now)}
@@ -440,7 +452,7 @@ function CaseCard({
       ) : null}
 
       {pending ? (
-        <div className="mt-3 flex flex-col gap-2 border-t border-ink-700 pt-3">
+        <div className="mt-4 flex flex-col gap-3 border-t border-ink-700/70 pt-4">
           <div className="flex flex-wrap items-center gap-3">
             <input
               type="text"
@@ -449,7 +461,7 @@ function CaseCard({
               placeholder="Reviewer note (optional)"
               aria-label="Reviewer note"
               onChange={(e) => onNoteChange(e.target.value)}
-              className="min-w-0 flex-1 rounded-md border border-ink-600 bg-ink-950 px-2.5 py-1.5 text-xs text-ink-100 placeholder:text-ink-500 focus:border-signal/60 focus:outline-none"
+              className="min-w-0 flex-1 rounded-md border border-ink-600 bg-ink-950 px-2.5 py-1.5 text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal/60 focus-visible:outline-2 focus-visible:outline-signal"
             />
             <label className="inline-flex shrink-0 cursor-pointer select-none items-center gap-2 text-[11px] text-ink-300">
               <input
@@ -490,7 +502,7 @@ function CaseCard({
             >
               Reject
             </Button>
-            <span className="ml-auto font-mono text-[10px] text-ink-500">
+            <span className="ml-auto font-mono text-[10px] tabular-nums text-ink-400">
               {note.length}/{NOTE_MAX}
             </span>
           </div>
@@ -502,7 +514,8 @@ function CaseCard({
 }
 
 function AuditSection({ ledgerTick }: { ledgerTick: number }) {
-  const audit = usePoll((s) => api.audit(100, s), POLL_MS, [ledgerTick]);
+  const audit = usePoll((s) => api.audit(100, s), AUDIT_POLL_MS, [ledgerTick]);
+  const [showAll, setShowAll] = useState(false);
   const chain = useMemo(() => buildChain(audit.data?.entries ?? []), [audit.data]);
   const [verifying, setVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<(AuditVerifyResponse & { checkedAt: string }) | null>(null);
@@ -537,14 +550,11 @@ function AuditSection({ ledgerTick }: { ledgerTick: number }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <SectionLabel>B. Tamper-evident audit ledger</SectionLabel>
-        {audit.data ? (
-          <Badge tone="muted" mono>
-            {entries.length} entries
-          </Badge>
-        ) : null}
+        <span className="text-[13px] text-ink-300">
+          {audit.data ? `${entries.length} most recent entries` : "Loading"}
+        </span>
         <Button
-          variant="primary"
+          variant="secondary"
           className="ml-auto"
           busy={verifying}
           onClick={() => void verify()}
@@ -565,8 +575,8 @@ function AuditSection({ ledgerTick }: { ledgerTick: number }) {
       {audit.data && entries.length === 0 ? <Empty>No audit entries yet. Every verdict appends here.</Empty> : null}
 
       {entries.length > 0 ? (
-        <ul className="tg-scroll flex max-h-[360px] flex-col gap-2 overflow-y-auto pr-1">
-          {entries.map((e) => (
+        <ul className="flex flex-col gap-2">
+          {(showAll ? entries : entries.slice(0, AUDIT_PREVIEW)).map((e) => (
             <AuditRow
               key={e.seq}
               entry={e}
@@ -576,6 +586,11 @@ function AuditSection({ ledgerTick }: { ledgerTick: number }) {
             />
           ))}
         </ul>
+      ) : null}
+      {entries.length > AUDIT_PREVIEW ? (
+        <Button variant="ghost" className="self-start" onClick={() => setShowAll((v) => !v)}>
+          {showAll ? "Show fewer" : `Show all ${entries.length}`}
+        </Button>
       ) : null}
     </div>
   );
@@ -622,7 +637,7 @@ interface AuditRowProps {
 function AuditRow({ entry: e, broken, open, onToggle }: AuditRowProps) {
   return (
     <li
-      className={`rounded-md border px-3 py-2 ${broken ? "border-threat/60 bg-threat/5" : "border-ink-700 bg-ink-850"}`}
+      className={`rounded-lg border px-3 py-2.5 ${broken ? "border-threat/60 bg-threat/5" : "border-ink-700/60 bg-ink-850/40"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-[11px] text-ink-100">#{e.seq}</span>
@@ -641,7 +656,7 @@ function AuditRow({ entry: e, broken, open, onToggle }: AuditRowProps) {
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="ml-auto font-mono text-[10px] uppercase tracking-wider text-ink-400 hover:text-signal"
+          className="tg-press ml-auto rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-400 hover:text-signal focus-visible:outline-2 focus-visible:outline-signal"
         >
           {open ? "hide payload" : "payload"}
         </button>
@@ -665,7 +680,7 @@ function AuditRow({ entry: e, broken, open, onToggle }: AuditRowProps) {
 function ChainField({ label, value }: { label: string; value: string }) {
   return (
     <span className="flex items-center gap-1.5">
-      <span className="text-[10px] uppercase tracking-wider text-ink-500">{label}</span>
+      <span className="text-[10px] uppercase tracking-wider text-ink-400">{label}</span>
       <Hash value={value} head={8} tail={6} />
     </span>
   );

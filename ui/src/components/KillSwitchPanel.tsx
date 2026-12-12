@@ -1,14 +1,14 @@
 // Global kill switch: quarantines one MCP server for every session and agent. Admin-gated and two-step (arm, then fire).
 import { useState } from "react";
 import { api, errorMessage, type KillSwitchResponse, type QueueCase } from "../api";
-import { Badge, Button, ErrorBanner, Hash, StatusDot, usePoll } from "./ui";
+import { Button, ErrorBanner, Hash, UnlockPrompt, usePoll } from "./ui";
 
 const SERVER_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const REASON_MAX = 500;
 const EXTRA_SERVER_IDS: readonly string[] = ["evil-mcp"];
-const TOKEN_HINT = "Admin token required to arm or fire the kill switch. Set it in the telemetry strip.";
+const TOKEN_HINT = "Unlock Admin Auth in the header to use the kill switch.";
 const INPUT_CLASS =
-  "rounded-md border border-ink-600 bg-ink-950 px-2.5 py-1.5 text-xs text-ink-100 placeholder:text-ink-500 focus:border-signal/60 focus:outline-none";
+  "rounded-md border border-ink-600 bg-ink-950 px-2.5 py-1.5 text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal/60 focus-visible:outline-2 focus-visible:outline-signal";
 
 interface KillSwitchPanelProps {
   token: string;
@@ -16,7 +16,34 @@ interface KillSwitchPanelProps {
   onLedgerChange: () => void;
 }
 
-export default function KillSwitchPanel({ token, ledgerTick, onLedgerChange }: KillSwitchPanelProps) {
+export default function KillSwitchPanel(props: KillSwitchPanelProps) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section aria-labelledby="kill-switch-title" className="rounded-2xl border border-threat/30 bg-threat/[0.03]">
+      <div className="flex flex-wrap items-center gap-3 px-5 py-4">
+        <div className="min-w-0 flex-1">
+          <h2 id="kill-switch-title" className="text-[15px] font-semibold tracking-tight text-threat">
+            Emergency: Global Kill Switch
+          </h2>
+          <p className="mt-1 text-[13px] leading-5 text-ink-400">
+            Instantly quarantine one MCP server for every session and agent. Use only when a server is compromised.
+          </p>
+        </div>
+        <Button variant={open ? "ghost" : "threat"} onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+          {open ? "Close" : "Open kill switch"}
+        </Button>
+      </div>
+      {open ? (
+        <div className="border-t border-threat/20 p-5">
+          <KillSwitchForm {...props} />
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function KillSwitchForm({ token, ledgerTick, onLedgerChange }: KillSwitchPanelProps) {
+  // Server options load only once the danger zone is opened.
   const queue = usePoll((s) => api.listQueue("all", s), null, [ledgerTick]);
   const [serverId, setServerId] = useState("");
   const [reason, setReason] = useState("");
@@ -59,24 +86,11 @@ export default function KillSwitchPanel({ token, ledgerTick, onLedgerChange }: K
   };
 
   return (
-    <section
-      aria-labelledby="kill-switch-title"
-      className="flex flex-col gap-3 rounded-md border-2 border-threat/50 bg-threat/5 p-3"
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <StatusDot tone="threat" />
-        <h3 id="kill-switch-title" className="text-sm font-semibold uppercase tracking-[0.14em] text-threat">
-          Global Kill Switch
-        </h3>
-        <Badge tone="threat" mono>
-          critical
-        </Badge>
-      </div>
-      <p className="text-[11px] text-ink-300">
-        Quarantines one MCP server for every session and agent: its live grants are revoked and a signed receipt is
-        written to the audit ledger.
+    <div className="flex max-w-3xl flex-col gap-4">
+      <p className="text-[13px] leading-5 text-ink-300">
+        The server&apos;s live grants are revoked and a signed receipt is written to the audit ledger.
       </p>
-      {!hasToken ? <p className="text-[11px] text-pause">{TOKEN_HINT}</p> : null}
+      <UnlockPrompt action="use the kill switch" />
 
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-[11px] text-ink-300">
@@ -118,7 +132,7 @@ export default function KillSwitchPanel({ token, ledgerTick, onLedgerChange }: K
       <label className="flex flex-col gap-1 text-[11px] text-ink-300">
         <span className="flex items-center gap-2">
           Reason (required)
-          <span className="ml-auto font-mono text-[10px] text-ink-500">
+          <span className="ml-auto font-mono text-[10px] tabular-nums text-ink-400">
             {reason.length}/{REASON_MAX}
           </span>
         </span>
@@ -153,7 +167,7 @@ export default function KillSwitchPanel({ token, ledgerTick, onLedgerChange }: K
 
       {error ? <ErrorBanner message={error} title="kill switch failed" /> : null}
       {receipt ? <QuarantineReceipt receipt={receipt} onDismiss={() => setReceipt(null)} /> : null}
-    </section>
+    </div>
   );
 }
 
@@ -166,7 +180,7 @@ function QuarantineReceipt({ receipt, onDismiss }: { receipt: KillSwitchResponse
         <button
           type="button"
           onClick={onDismiss}
-          className="ml-auto font-mono text-[10px] uppercase tracking-wider text-ink-400 hover:text-signal"
+          className="tg-press ml-auto rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-400 hover:text-signal focus-visible:outline-2 focus-visible:outline-signal"
         >
           dismiss
         </button>

@@ -1,4 +1,4 @@
-// Panel 03: live Wellknown discovery resolved through the Cancellation-Free SquareCB router.
+// Research section A: live Wellknown discovery ranked by the Cancellation-Free SquareCB router.
 import { useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, errorMessage, type CandidateServer, type ThreatFinding } from "../api";
 import { Badge, Button, Empty, ErrorBanner, FindingBadge, Panel, Spinner, pct, usePoll, type Tone } from "./ui";
@@ -61,9 +61,9 @@ function Meter({ label, value, text, tone }: { label: string; value: number | nu
   const width = value === null ? 0 : Math.max(0, Math.min(1, value)) * 100;
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <div className="flex items-baseline justify-between gap-2 text-[10px] uppercase tracking-[0.16em] text-ink-400">
+      <div className="flex items-baseline justify-between gap-2 text-[12px] text-ink-400">
         <span>{label}</span>
-        <span className="font-mono text-xs normal-case tracking-normal text-ink-100">{text}</span>
+        <span className="font-mono text-xs text-ink-100">{text}</span>
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink-700">
         <div className={`h-full rounded-full ${BAR_CLASS[tone]}`} style={{ width: `${width}%` }} />
@@ -75,19 +75,19 @@ function Meter({ label, value, text, tone }: { label: string; value: number | nu
 function Figure({ label, text }: { label: string; text: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">{label}</span>
+      <span className="text-[12px] text-ink-400">{label}</span>
       <span className="font-mono text-xs text-ink-100">{text}</span>
     </div>
   );
 }
 
-function CandidateCard({ rank, candidate }: { rank: number; candidate: CandidateServer }) {
+function CandidateCard({ rank, candidate, showDetails }: { rank: number; candidate: CandidateServer; showDetails: boolean }) {
   const threats = summarizeThreats(candidate.findings);
   const blocked = candidate.blocked === true;
   const routing = candidate.routing_probability ?? null;
   return (
     <li
-      className={`flex flex-col gap-3 rounded-lg border bg-ink-850 p-3 ${blocked ? "border-threat/40" : "border-ink-700"}`}
+      className={`flex flex-col gap-3 rounded-xl border bg-ink-850/50 p-4 ${blocked ? "border-threat/40" : "border-ink-700/60"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-[11px] text-ink-400">#{rank}</span>
@@ -104,7 +104,7 @@ function CandidateCard({ rank, candidate }: { rank: number; candidate: Candidate
         </span>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className={`grid gap-4 ${showDetails ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-2"}`}>
         <Meter
           label="trust"
           value={candidate.trust_score}
@@ -117,14 +117,18 @@ function CandidateCard({ rank, candidate }: { rank: number; candidate: Candidate
           text={routing === null ? "n/a" : pct(routing)}
           tone="signal"
         />
-        <Figure
-          label="active mu"
-          text={candidate.active_mu == null ? "n/a" : candidate.active_mu.toFixed(3)}
-        />
-        <Figure
-          label="predicted cost"
-          text={candidate.predicted_cost == null ? "n/a" : candidate.predicted_cost.toFixed(3)}
-        />
+        {showDetails ? (
+          <>
+            <Figure
+              label="active mu"
+              text={candidate.active_mu == null ? "n/a" : candidate.active_mu.toFixed(3)}
+            />
+            <Figure
+              label="predicted cost"
+              text={candidate.predicted_cost == null ? "n/a" : candidate.predicted_cost.toFixed(3)}
+            />
+          </>
+        ) : null}
       </div>
 
       <div className="flex flex-wrap gap-1.5">
@@ -150,6 +154,7 @@ function CandidateCard({ rank, candidate }: { rank: number; candidate: Candidate
 export default function SmartRouter({ className }: { className?: string }) {
   const [draft, setDraft] = useState(DEFAULT_NEED);
   const [query, setQuery] = useState<{ need: string }>({ need: DEFAULT_NEED });
+  const [showDetails, setShowDetails] = useState(false);
 
   // usePoll aborts the in-flight request whenever `query` changes, so a newer submit cancels the previous one.
   const { data, error, loading } = usePoll(
@@ -199,16 +204,18 @@ export default function SmartRouter({ className }: { className?: string }) {
   } else {
     results = (
       <div className={`flex flex-col gap-3 transition-opacity ${loading ? "opacity-60" : ""}`}>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-400">
-          <span>query</span>
-          <span className="font-mono text-ink-100">{data.query}</span>
-          <span className="font-mono">
-            limit {RESOLVE_LIMIT} · require_live · risk_budget {RISK_BUDGET}
-          </span>
-        </div>
+        <p className="text-[13px] text-ink-400">
+          {data.candidates.length} live servers for <span className="text-ink-100">{data.query}</span>, safest and
+          fastest first.
+          {showDetails ? (
+            <span className="ml-2 font-mono text-[11px]">
+              limit {RESOLVE_LIMIT} · require_live · risk_budget {RISK_BUDGET}
+            </span>
+          ) : null}
+        </p>
         <ol className="flex flex-col gap-3">
           {data.candidates.map((candidate, i) => (
-            <CandidateCard key={candidate.id} rank={i + 1} candidate={candidate} />
+            <CandidateCard key={candidate.id} rank={i + 1} candidate={candidate} showDetails={showDetails} />
           ))}
         </ol>
       </div>
@@ -217,59 +224,79 @@ export default function SmartRouter({ className }: { className?: string }) {
 
   return (
     <Panel
-      index="03"
-      title="Wellknown + SquareCB Smart Router"
-      kicker={
+      id="smart-router"
+      title="Smart Router: Wellknown + SquareCB"
+      subtitle={
         <>
+          Finds live MCP servers for a need, drops unsafe ones, and routes to the best remaining server under a risk
+          budget (
           <a
             href={PAPER_URL}
             target="_blank"
             rel="noreferrer"
-            className="font-mono text-signal hover:underline"
+            className="font-mono text-signal hover:underline focus-visible:outline-2 focus-visible:outline-signal"
           >
             arXiv:2611.21880v2
-          </a>{" "}
-          (Cancellation-Free Constrained SquareCB)
+          </a>
+          ).
         </>
       }
-      actions={loading ? <Spinner /> : null}
+      actions={
+        <>
+          {loading ? <Spinner /> : null}
+          <button
+            type="button"
+            aria-pressed={showDetails}
+            onClick={() => setShowDetails((v) => !v)}
+            className={`tg-press rounded-md border px-3 py-1.5 text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${
+              showDetails ? "border-signal/50 bg-signal/10 text-signal" : "border-ink-600 text-ink-300 hover:text-ink-100"
+            }`}
+          >
+            Ablation &amp; Math Details
+          </button>
+        </>
+      }
       className={className}
     >
-      <div className="flex flex-col gap-5">
-        <form onSubmit={onSubmit} className="flex flex-col gap-2">
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <label htmlFor="smart-router-need" className="sr-only">
-              Capability need
-            </label>
-            <input
-              id="smart-router-need"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              placeholder="describe the capability you need"
-              spellCheck={false}
-              className="min-w-0 flex-1 rounded-md border border-ink-600 bg-ink-950 px-3 py-1.5 font-mono text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal focus:outline-none"
-            />
-            <Button variant="primary" disabled={draft.trim() === ""} onClick={() => runQuery(draft)}>
-              Resolve
-            </Button>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {PRESETS.map((preset) => (
-              <Button
-                key={preset}
-                variant={query.need === preset ? "primary" : "ghost"}
-                className="px-2 py-1 font-mono"
-                onClick={() => runQuery(preset)}
-              >
-                {preset}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        <div className="flex flex-col gap-4 xl:col-span-7">
+          <form onSubmit={onSubmit} className="flex flex-col gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <label htmlFor="smart-router-need" className="sr-only">
+                Capability need
+              </label>
+              <input
+                id="smart-router-need"
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                placeholder="describe the capability you need"
+                spellCheck={false}
+                className="min-w-0 flex-1 rounded-md border border-ink-600 bg-ink-950 px-3 py-1.5 font-mono text-xs text-ink-100 placeholder:text-ink-400 focus:border-signal focus-visible:outline-2 focus-visible:outline-signal"
+              />
+              <Button variant="primary" disabled={draft.trim() === ""} onClick={() => runQuery(draft)}>
+                Resolve
               </Button>
-            ))}
-          </div>
-        </form>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {PRESETS.map((preset) => (
+                <Button
+                  key={preset}
+                  variant={query.need === preset ? "primary" : "ghost"}
+                  className="rounded-full px-3 py-1 font-normal"
+                  onClick={() => runQuery(preset)}
+                >
+                  {preset}
+                </Button>
+              ))}
+            </div>
+          </form>
 
-        {results}
+          {results}
+        </div>
 
-        <AblationChart />
+        <div className="border-t border-ink-700/70 pt-5 xl:col-span-5 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0">
+          <AblationChart showDetails={showDetails} />
+        </div>
       </div>
     </Panel>
   );

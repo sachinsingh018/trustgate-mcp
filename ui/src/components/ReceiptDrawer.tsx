@@ -27,6 +27,7 @@ interface ReceiptDrawerProps {
 export default function ReceiptDrawer({ receiptId, onClose, execution }: ReceiptDrawerProps) {
   const [state, setState] = useState<ReceiptState>({ status: "loading" });
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,12 +44,34 @@ export default function ReceiptDrawer({ receiptId, onClose, execution }: Receipt
   }, [receiptId]);
 
   useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
+    return () => {
+      previous?.focus();
+    };
   }, []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (event.key === "Tab" && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -56,16 +79,17 @@ export default function ReceiptDrawer({ receiptId, onClose, execution }: Receipt
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm"
+      className="tg-drawer-backdrop fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="receipt-drawer-title"
-        className="tg-scroll flex h-full w-full max-w-xl flex-col overflow-y-auto border-l border-ink-700 bg-ink-900 shadow-[0_0_60px_-10px_rgb(0_0_0/0.9)]"
+        className="tg-drawer-panel tg-scroll flex h-full w-full max-w-xl flex-col overflow-y-auto border-l border-ink-700 bg-ink-900 shadow-[0_0_60px_-10px_rgb(0_0_0/0.9)]"
       >
         <header className="flex items-center gap-3 border-b border-ink-700 px-5 py-4">
           <div className="min-w-0">
@@ -78,7 +102,7 @@ export default function ReceiptDrawer({ receiptId, onClose, execution }: Receipt
             ref={closeRef}
             type="button"
             onClick={onClose}
-            className="ml-auto rounded-md border border-ink-600 px-2 py-1 font-mono text-[11px] text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-signal"
+            className="tg-press ml-auto rounded-md border border-ink-600 px-2.5 py-1 font-mono text-[11px] text-ink-300 hover:border-ink-400 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
           >
             Close (Esc)
           </button>
@@ -181,14 +205,26 @@ function ClientVerify({ receipt }: { receipt: ReceiptRecord }) {
           type="button"
           aria-pressed={tamper}
           onClick={() => setTamper((value) => !value)}
-          className={`ml-auto rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors ${toneClasses(tamper ? "threat" : "muted")}`}
+          className={`tg-press ml-auto rounded-md border px-2.5 py-1 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal ${toneClasses(tamper ? "threat" : "muted")}`}
         >
-          Simulate 1-Byte Tamper
+          Simulate 1-Byte Tamper: {tamper ? "ON" : "OFF"}
         </button>
       </div>
-      <div className={`rounded-lg border p-4 ${toneClasses(tone)}`} role="status" aria-live="polite">
-        <div className="font-mono text-2xl font-black tracking-tight">{headline}</div>
-        <div className="mt-1 text-[11px] text-ink-300">Engine: {engine}</div>
+      <div key={headline} className={`tg-state-flip rounded-lg border p-4 ${toneClasses(tone)}`} role="status" aria-live="polite">
+        <div className="flex items-center justify-between gap-2">
+          <div className="font-mono text-2xl font-black tracking-tight">{headline}</div>
+          <span className="rounded border border-current/30 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider">
+            {engine}
+          </span>
+        </div>
+        {site ? (
+          <div className="mt-1.5 font-mono text-[11px] text-ink-200">
+            byte {site.index}: signed <span className="text-safe">{site.from}</span>, checked{" "}
+            <span className="text-threat">{site.to}</span>
+          </div>
+        ) : (
+          <div className="mt-1 text-[11px] text-ink-300">Canonical v1 bytes match Ed25519 signature</div>
+        )}
       </div>
       <div>
         <div className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-ink-400">Canonical v1 JSON (checked bytes)</div>

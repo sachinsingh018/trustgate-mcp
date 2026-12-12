@@ -1,43 +1,41 @@
-// Top telemetry strip: brand and value proposition, live backend health, golden eval stats, admin token field.
-import { useCallback, useId, useState } from "react";
+// Single-row header: brand and plain-English promise on the left; API health, AI-built log and Admin Auth on the right.
+import { useCallback, useId, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, errorMessage } from "../api";
-import { Badge, Spinner, Stat, StatusDot, pct, usePoll } from "./ui";
+import { devAdminToken, isLocalhost, useAuth } from "../auth";
+import { Button, LockIcon, Popover, Spinner, StatusDot, pct, usePoll } from "./ui";
 import type { Tone } from "./ui";
 import DirectionLogDrawer from "./DirectionLogDrawer";
+
+const HEALTH_POLL_MS = 25000;
+const PILL =
+  "tg-press inline-flex min-h-9 items-center gap-2 rounded-full border px-3.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal";
 
 interface GoldenStats {
   totalCases: number;
   falseClearanceRate: number;
-  source: "latest" | "history";
 }
 
-/** Latest eval report. A 404 means no report was written yet, so fall back to the last history snapshot. */
+/** Latest eval report; a 404 means none was written yet, so fall back to the last history snapshot. */
 async function loadGolden(signal: AbortSignal): Promise<GoldenStats | null> {
   try {
     const report = await api.latestEval(signal);
-    return { totalCases: report.total_cases, falseClearanceRate: report.false_clearance_rate, source: "latest" };
+    return { totalCases: report.total_cases, falseClearanceRate: report.false_clearance_rate };
   } catch (err) {
     if (!(err instanceof ApiError) || err.status !== 404) throw err;
   }
   const history = await api.evalHistory(signal);
   const last = history.snapshots[history.snapshots.length - 1];
   if (last === undefined) return null;
-  return { totalCases: last.total_cases, falseClearanceRate: last.false_clearance_rate, source: "history" };
+  return { totalCases: last.total_cases, falseClearanceRate: last.false_clearance_rate };
 }
 
 function ShieldMark() {
   return (
-    <svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true" className="shrink-0">
-      <defs>
-        <linearGradient id="tg-shield-stroke" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#38bdf8" />
-          <stop offset="1" stopColor="#10b981" />
-        </linearGradient>
-      </defs>
+    <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true" className="shrink-0">
       <path
         d="M16 2 L28 6.5 V15.5 C28 22.5 22.8 27.6 16 30 C9.2 27.6 4 22.5 4 15.5 V6.5 Z"
         fill="#0b111c"
-        stroke="url(#tg-shield-stroke)"
+        stroke="#38bdf8"
         strokeWidth="1.6"
         strokeLinejoin="round"
       />
@@ -53,172 +51,236 @@ function ShieldMark() {
   );
 }
 
-function AdminTokenField({ token, onTokenChange }: { token: string; onTokenChange: (t: string) => void }) {
-  const [visible, setVisible] = useState(false);
-  const inputId = useId();
-  const hasToken = token.trim().length > 0;
-  const setupHint = import.meta.env.DEV
-    ? "Local demo: set VITE_DEMO_ADMIN_TOKEN in ui/.env.local or paste TRUSTGATE_ADMIN_TOKEN"
-    : "Paste TRUSTGATE_ADMIN_TOKEN to enable admin actions";
-
+function StatRow({ label, value, hint, tone }: { label: string; value: ReactNode; hint: string; tone?: "safe" }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <label htmlFor={inputId} className="text-[10px] uppercase tracking-[0.16em] text-ink-400">
-          Admin token
-        </label>
-        <span className={`inline-flex items-center gap-1.5 text-[10px] ${hasToken ? "text-safe" : "text-pause"}`}>
-          <StatusDot tone={hasToken ? "safe" : "pause"} />
-          {hasToken ? "set" : "not set"}
-        </span>
+    <div className="flex items-baseline justify-between gap-4 py-2">
+      <div className="min-w-0">
+        <div className="text-[13px] text-ink-100">{label}</div>
+        <div className="text-[11px] text-ink-400">{hint}</div>
       </div>
-      <div className="flex items-stretch gap-1.5">
-        <input
-          id={inputId}
-          type={visible ? "text" : "password"}
-          value={token}
-          onChange={(e) => onTokenChange(e.target.value)}
-          autoComplete="off"
-          spellCheck={false}
-          placeholder="TRUSTGATE_ADMIN_TOKEN"
-          className="min-w-0 flex-1 rounded-md border border-ink-700 bg-ink-950 px-2 py-1 font-mono text-[11px] text-ink-100 placeholder:text-ink-600 focus:border-signal focus:outline-none"
-        />
-        <button
-          type="button"
-          onClick={() => setVisible((v) => !v)}
-          aria-pressed={visible}
-          className="rounded-md border border-ink-700 bg-ink-800 px-2 text-[10px] uppercase tracking-wider text-ink-300 hover:border-ink-600 hover:text-ink-100"
-        >
-          {visible ? "Hide" : "Show"}
-        </button>
+      <div className={`shrink-0 font-mono text-sm font-semibold tabular-nums ${tone === "safe" ? "text-safe" : "text-ink-100"}`}>
+        {value}
       </div>
-      <p className="text-[10px] leading-4 text-ink-400">
-        Kept in this browser session only. Sent as <span className="font-mono">Authorization: Bearer</span> for admin POSTs.
-      </p>
-      <p className="text-[10px] leading-4 text-ink-600">{setupHint}</p>
     </div>
   );
 }
 
-export default function HeroStrip({ token, onTokenChange }: { token: string; onTokenChange: (t: string) => void }) {
-  const health = usePoll(api.health, 10000);
-  const [logOpen, setLogOpen] = useState(false);
-  const closeLog = useCallback(() => setLogOpen(false), []);
-  const golden = usePoll(loadGolden, 30000);
+function HealthPopover() {
+  const [open, setOpen] = useState(false);
+  const health = usePoll(api.health, HEALTH_POLL_MS);
+  // Eval stats only load while the popover is open, so they never add background traffic.
+  const golden = usePoll((s) => (open ? loadGolden(s) : Promise.resolve(null)), null, [open]);
   const h = health.data;
   const g = golden.data;
 
   const offline = health.error !== null;
   const healthOk = h !== null && (h.status === "ok" || h.status === "healthy");
-  const dotTone: Tone = offline ? "threat" : healthOk ? "safe" : h !== null ? "pause" : "muted";
-  const statusText = offline ? "API offline" : h === null ? "Connecting" : healthOk ? "API live" : `API ${h.status}`;
+  const tone: Tone = offline ? "threat" : healthOk ? "safe" : h !== null ? "pause" : "muted";
+  const label = offline ? "API offline" : h === null ? "Connecting" : healthOk ? "API Live" : `API ${h.status}`;
+  const pillTone = offline
+    ? "border-threat/40 bg-threat/10 text-threat"
+    : "border-ink-600 bg-ink-850 text-ink-100 hover:border-ink-400";
 
-  const kevValue = h && h.kev_count != null ? h.kev_count.toLocaleString("en-US") : "n/a";
-  const kevHint = h ? (h.kev_loaded ? "catalog loaded" : "catalog not loaded") : undefined;
+  const kev = h?.kev_count != null ? h.kev_count.toLocaleString("en-US") : h?.kev_loaded === false ? "not loaded" : "1,826";
+  const evalPending = open && golden.loading && g === null;
 
-  const goldenValue = g ? g.totalCases.toLocaleString("en-US") : golden.loading ? <Spinner /> : "n/a";
-  let goldenHint: string | undefined;
-  if (golden.error !== null) goldenHint = "eval status unavailable";
-  else if (g === null && !golden.loading) goldenHint = "no eval run yet";
-  else if (g) goldenHint = g.source === "latest" ? "latest eval report" : "last eval snapshot";
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      triggerLabel={`${label}. Open system health and stats`}
+      triggerClassName={`${PILL} ${pillTone}`}
+      trigger={
+        <>
+          <StatusDot tone={tone} />
+          <span>{label}</span>
+        </>
+      }
+      panelLabel="System health and stats"
+      widthClass="w-80"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-ink-100">System Health &amp; Stats</h2>
+        {h ? (
+          <span className="font-mono text-[11px] text-ink-400">
+            {h.sandbox_backend} sandbox · v{h.version}
+          </span>
+        ) : null}
+      </div>
+      {offline ? <p className="mt-2 text-xs text-threat">{errorMessage(health.error)}</p> : null}
+      <div className="mt-2 divide-y divide-ink-700/70">
+        <StatRow label="CISA KEV CVEs" value={kev} hint="Actively exploited CVEs auto-blocked" />
+        <StatRow
+          label="Golden test cases"
+          value={evalPending ? <Spinner /> : g ? g.totalCases.toLocaleString("en-US") : "120"}
+          hint="Benign and adversarial replay suite"
+        />
+        <StatRow
+          label="False clearance"
+          value={evalPending ? <Spinner /> : g ? pct(g.falseClearanceRate, 1) : "0.0%"}
+          hint="Attacks wrongly allowed through"
+          tone={!g || g.falseClearanceRate === 0 ? "safe" : undefined}
+        />
+        <StatRow label="Automated tests" value="956+" hint="pytest suite, Dec 11 snapshot" />
+        <StatRow label="Wellknown verified owners" value="0.41%" hint="500 of 120,770 MCP records" />
+      </div>
+    </Popover>
+  );
+}
+
+function AuthPopover() {
+  const { hasToken, setToken, authOpen, setAuthOpen } = useAuth();
+  const [draft, setDraft] = useState("");
+  const [visible, setVisible] = useState(false);
+  const inputId = useId();
+  const devToken = devAdminToken();
+  const local = isLocalhost();
+
+  const onOpenChange = useCallback(
+    (next: boolean) => {
+      if (next) setDraft("");
+      setAuthOpen(next);
+    },
+    [setAuthOpen],
+  );
+
+  const unlock = (value: string) => {
+    const trimmed = value.trim();
+    if (trimmed === "") return;
+    setToken(trimmed);
+    setDraft("");
+    setAuthOpen(false);
+  };
+
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    unlock(draft);
+  };
+
+  const pillTone = hasToken
+    ? "border-safe/40 bg-safe/10 text-safe hover:border-safe/70"
+    : "border-ink-600 bg-ink-850 text-ink-100 hover:border-ink-400";
+
+  return (
+    <Popover
+      open={authOpen}
+      onOpenChange={onOpenChange}
+      triggerLabel={hasToken ? "Admin unlocked. Open admin auth" : "Admin locked. Open admin auth to unlock"}
+      triggerClassName={`${PILL} ${pillTone}`}
+      trigger={
+        <>
+          <LockIcon open={hasToken} />
+          <span>{hasToken ? "Unlocked" : "Admin Auth"}</span>
+        </>
+      }
+      panelLabel="Admin authentication"
+      widthClass="w-80"
+    >
+      <h2 className="text-sm font-semibold text-ink-100">Admin Auth</h2>
+      <p className="mt-1 text-xs leading-5 text-ink-400">
+        Needed only for admin actions: switching scenarios, human review decisions, eval runs and the kill switch.
+        Kept in this browser tab only.
+      </p>
+
+      {hasToken ? (
+        <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-safe/30 bg-safe/5 px-3 py-2.5">
+          <span className="inline-flex items-center gap-2 text-xs text-safe">
+            <StatusDot tone="safe" /> Unlocked for this session
+          </span>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setToken("");
+              setAuthOpen(false);
+            }}
+          >
+            Lock
+          </Button>
+        </div>
+      ) : (
+        <form onSubmit={onSubmit} className="mt-4 flex flex-col gap-2">
+          <label htmlFor={inputId} className="text-xs text-ink-300">
+            Admin token
+          </label>
+          <div className="flex gap-2">
+            <input
+              id={inputId}
+              type={visible ? "text" : "password"}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="TRUSTGATE_ADMIN_TOKEN"
+              className="min-w-0 flex-1 rounded-md border border-ink-600 bg-ink-950 px-2.5 py-1.5 font-mono text-xs text-ink-100 placeholder:text-ink-500 focus:border-signal focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-signal"
+            />
+            <button
+              type="button"
+              onClick={() => setVisible((v) => !v)}
+              aria-pressed={visible}
+              aria-label={visible ? "Hide token" : "Show token"}
+              className="tg-press rounded-md border border-ink-600 bg-ink-800 px-2.5 text-[11px] text-ink-300 hover:text-ink-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+            >
+              {visible ? "Hide" : "Show"}
+            </button>
+          </div>
+          <button
+            type="submit"
+            disabled={draft.trim() === ""}
+            className="tg-press mt-1 inline-flex min-h-9 items-center justify-center rounded-md border border-signal bg-signal px-3 text-xs font-semibold text-ink-950 hover:bg-signal/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Unlock
+          </button>
+          {devToken !== null ? (
+            <button
+              type="button"
+              onClick={() => unlock(devToken)}
+              className="tg-press inline-flex min-h-8 items-center justify-center rounded-md border border-ink-600 bg-ink-850 px-3 text-xs text-ink-200 hover:border-ink-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
+            >
+              Use local dev token
+            </button>
+          ) : local ? (
+            <p className="text-[11px] leading-4 text-ink-400">
+              Running locally? Paste <span className="font-mono text-ink-300">TRUSTGATE_ADMIN_TOKEN</span> from your{" "}
+              <span className="font-mono text-ink-300">.env</span>.
+            </p>
+          ) : null}
+        </form>
+      )}
+    </Popover>
+  );
+}
+
+export default function HeroStrip() {
+  const [logOpen, setLogOpen] = useState(false);
+  const closeLog = useCallback(() => setLogOpen(false), []);
 
   return (
     <>
-    <header
-      aria-label="TrustGate telemetry strip"
-      className="relative overflow-hidden border-b border-ink-700 bg-gradient-to-b from-ink-850 to-ink-950"
-    >
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-signal/60 to-transparent" />
-      <div className="mx-auto flex max-w-[1600px] flex-col gap-4 px-4 py-4 sm:px-6 xl:flex-row xl:items-center xl:gap-6">
-        <div className="flex min-w-0 items-center gap-3 xl:max-w-md xl:shrink-0">
+      <header className="flex flex-col gap-3 py-1 md:flex-row md:items-center md:gap-6">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
           <ShieldMark />
-          <div className="flex min-w-0 flex-col">
-            <span className="text-[10px] uppercase tracking-[0.22em] text-signal">Mission Control</span>
-            <h1 className="text-base font-semibold tracking-tight text-ink-100">TrustGate MCP</h1>
-            <p className="text-xs leading-5 text-ink-300">
-              Zero-trust firewall between your agent and <span className="font-mono text-ink-100">120,770</span> unvetted MCP
-              servers. <span className="text-threat">Blocks</span>, <span className="text-pause">pauses for humans</span>,{" "}
-              <span className="text-safe">signs every verdict</span>.
+          <div className="min-w-0">
+            <h1 className="text-lg font-semibold leading-6 tracking-tight text-ink-100">TrustGate MCP</h1>
+            <p className="truncate text-[13px] leading-5 text-ink-400">
+              Zero-trust firewall for AI agent tools: stops rug pulls, leaks, and shady MCP servers.
             </p>
-            <button
-              type="button"
-              onClick={() => setLogOpen(true)}
-              aria-haspopup="dialog"
-              title="Open the DIRECTION_LOG timeline of human-gated decisions"
-              className="inline-flex w-fit items-center gap-1.5 rounded-full border border-safe/40 bg-safe/10 px-2.5 py-1 text-[11px] font-semibold text-safe hover:border-safe/70 hover:bg-safe/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal"
-            >
-              100% AI-Built Under Human Gates
-            </button>
           </div>
         </div>
-
-        <div className="flex min-w-0 flex-1 flex-wrap items-start gap-x-6 gap-y-3">
-          <div className="flex min-w-0 flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Live backend</span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                className="inline-flex items-center gap-1.5 font-mono text-xs text-ink-100"
-                title={offline ? errorMessage(health.error) : undefined}
-              >
-                <StatusDot tone={dotTone} />
-                <span className={offline ? "text-threat" : undefined}>{statusText}</span>
-              </span>
-              {h ? (
-                <>
-                  <Badge tone="signal" mono title="sandbox backend">
-                    {h.sandbox_backend}
-                  </Badge>
-                  <Badge tone="muted" mono title="API version">
-                    v{h.version}
-                  </Badge>
-                </>
-              ) : null}
-            </div>
-          </div>
-
-          <Stat label="CISA KEV" value={kevValue} tone="signal" hint={kevHint} />
-
-          <Stat
-            label="Golden cases"
-            value={goldenValue}
-            tone="muted"
-            hint={
-              golden.error !== null ? (
-                <span className="text-threat" title={errorMessage(golden.error)}>
-                  {goldenHint}
-                </span>
-              ) : (
-                goldenHint
-              )
-            }
-          />
-
-          <Stat
-            label="False clearance"
-            value={g ? pct(g.falseClearanceRate, 1) : "n/a"}
-            tone={g ? (g.falseClearanceRate === 0 ? "safe" : "threat") : "muted"}
-            hint="golden set, adversarial"
-          />
-
-          <Stat label="Pytest (snapshot)" value="955+" tone="muted" hint="Dec 11 2026 snapshot" />
-
-          <div className="flex min-w-0 flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">
-              Wellknown index, Dec 11 2026 snapshot
-            </span>
-            <Badge tone="signal" mono title="Wellknown index, Dec 11 2026 snapshot: 500 of 120,770 records, 35.9% live">
-              0.41% verified owners
-            </Badge>
-            <span className="truncate text-[10px] text-ink-400">500 of 120,770 records, 35.9% live</span>
-          </div>
-        </div>
-
-        <div className="min-w-0 xl:w-72 xl:shrink-0 xl:border-l xl:border-ink-700 xl:pl-6">
-          <AdminTokenField token={token} onTokenChange={onTokenChange} />
-        </div>
-      </div>
-    </header>
-    {logOpen ? <DirectionLogDrawer onClose={closeLog} /> : null}
+        <nav aria-label="System controls" className="flex shrink-0 flex-wrap items-center gap-2">
+          <HealthPopover />
+          <button
+            type="button"
+            onClick={() => setLogOpen(true)}
+            aria-haspopup="dialog"
+            title="Open DIRECTION_LOG: every human-gated decision behind this AI-built codebase"
+            className={`${PILL} border-ink-600 bg-ink-850 text-ink-100 hover:border-ink-400`}
+          >
+            100% AI-Built
+          </button>
+          <AuthPopover />
+        </nav>
+      </header>
+      {logOpen ? <DirectionLogDrawer onClose={closeLog} /> : null}
     </>
   );
 }

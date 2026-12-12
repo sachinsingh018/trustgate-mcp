@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { StageTimingsMs } from "../api";
 
 type StageKey = Exclude<keyof StageTimingsMs, "total_ms" | "llm_checker_ms">;
@@ -10,7 +11,7 @@ const STAGES: readonly { key: StageKey; label: string; color: string }[] = [
   { key: "receipt_sign_ms", label: "receipt sign", color: "bg-fuchsia-400" },
 ];
 
-const OTHER_COLOR = "bg-ink-600";
+const OTHER_COLOR = "bg-ink-500";
 
 interface Segment {
   key: string;
@@ -26,6 +27,7 @@ function ms(value: number): number {
 
 /** Stacked horizontal bar of per-stage latency scaled to total_ms. Pure CSS, no chart library. */
 export default function LatencyWaterfall({ timings, className }: { timings: StageTimingsMs; className?: string }) {
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const total = ms(timings.total_ms);
   const stages: Segment[] = STAGES.map((stage) => ({
     key: stage.key,
@@ -45,23 +47,30 @@ export default function LatencyWaterfall({ timings, className }: { timings: Stag
   const widthPct = (value: number) => (scale > 0 ? (value / scale) * 100 : 0);
 
   return (
-    <div className={`space-y-2 ${className ?? ""}`}>
+    <div className={`space-y-2.5 ${className ?? ""}`}>
       <div className="flex items-baseline justify-between gap-3">
-        <span className="text-[10px] uppercase tracking-[0.16em] text-ink-400">Latency waterfall</span>
-        <span className="font-mono text-xs text-ink-100">{total.toFixed(2)} ms total</span>
+        <span className="text-[13px] font-medium text-ink-200">Where the time went</span>
+        <span className="font-mono text-xs tabular-nums text-ink-100">{total.toFixed(2)} ms total</span>
       </div>
-      <div className="flex h-5 w-full overflow-hidden rounded-md border border-ink-700 bg-ink-950">
+      <div
+        className="flex h-6 w-full divide-x divide-ink-950/60 overflow-hidden rounded-md border border-ink-700 bg-ink-950"
+        onMouseLeave={() => setHoveredKey(null)}
+      >
         {segments.map((segment) => {
           const width = widthPct(segment.value);
+          const dimmed = hoveredKey !== null && hoveredKey !== segment.key;
           return (
             <div
               key={segment.key}
               title={`${segment.label}: ${segment.value.toFixed(2)} ms`}
-              className={`${segment.color} flex min-w-0 items-center overflow-hidden`}
+              onMouseEnter={() => setHoveredKey(segment.key)}
+              className={`${segment.color} flex items-center overflow-hidden transition-opacity duration-150 ${
+                segment.value > 0 ? "min-w-[8px]" : "min-w-0"
+              } ${dimmed ? "opacity-45" : "opacity-100"}`}
               style={{ width: `${width}%` }}
             >
               {width >= 12 ? (
-                <span className="truncate px-1 font-mono text-[10px] font-semibold text-ink-950">
+                <span className="truncate px-1.5 font-mono text-[10px] font-semibold tabular-nums text-ink-950">
                   {segment.value.toFixed(2)}
                 </span>
               ) : null}
@@ -69,14 +78,26 @@ export default function LatencyWaterfall({ timings, className }: { timings: Stag
           );
         })}
       </div>
-      <ul className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-ink-300">
-        {segments.map((segment) => (
-          <li key={segment.key} className="flex items-center gap-1.5">
-            <span className={`inline-block h-2 w-2 rounded-sm ${segment.color}`} aria-hidden />
-            <span>{segment.label}</span>
-            <span className="font-mono text-ink-100">{segment.value.toFixed(2)} ms</span>
-          </li>
-        ))}
+      <ul className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] text-ink-300 sm:grid-cols-3">
+        {segments.map((segment) => {
+          const share = scale > 0 ? Math.round((segment.value / scale) * 100) : 0;
+          const active = hoveredKey === segment.key;
+          return (
+            <li
+              key={segment.key}
+              onMouseEnter={() => setHoveredKey(segment.key)}
+              onMouseLeave={() => setHoveredKey(null)}
+              className={`flex items-center gap-1.5 rounded px-1 py-0.5 transition-colors duration-150 ${
+                active ? "bg-ink-800 text-ink-100" : ""
+              }`}
+            >
+              <span className={`inline-block h-2 w-2 shrink-0 rounded-sm ${segment.color}`} aria-hidden />
+              <span className="truncate">{segment.label}</span>
+              <span className="ml-auto font-mono tabular-nums text-ink-100">{segment.value.toFixed(2)} ms</span>
+              <span className="font-mono text-[10px] tabular-nums text-ink-400">{share}%</span>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

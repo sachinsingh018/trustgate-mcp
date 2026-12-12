@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* Mission Control palette: slate ink base, three status signals. */
+/* Mission Control palette: slate ink base, three status signals, WCAG AA contrast on dark surfaces. */
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -11,9 +11,11 @@
   --color-ink-800: #141e2e;
   --color-ink-700: #1e2a3d;
   --color-ink-600: #2a3a52;
-  --color-ink-400: #6b7c96;
-  --color-ink-300: #93a3ba;
-  --color-ink-100: #dbe4f0;
+  --color-ink-500: #475569;
+  --color-ink-400: #8596b0;
+  --color-ink-300: #a8b7cc;
+  --color-ink-200: #cbd5e1;
+  --color-ink-100: #e2eaf4;
 
   --color-safe: #10b981;
   --color-safe-dim: #064e3b;
@@ -24,6 +26,12 @@
   --color-signal: #38bdf8;
 }
 
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
 html,
 body,
 #root {
@@ -32,26 +40,46 @@ body,
 
 body {
   margin: 0;
+  /* One soft wash of light at the top; no grid or competing color glows. */
   background:
-    radial-gradient(1200px 500px at 15% -10%, rgb(16 185 129 / 0.07), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, rgb(56 189 248 / 0.06), transparent 60%),
+    radial-gradient(1400px 600px at 50% -20%, rgb(56 189 248 / 0.05), transparent 70%),
     var(--color-ink-950);
   color: var(--color-ink-100);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
 
-/* Faint scanline grid behind panels. */
-.tg-grid {
-  background-image:
-    linear-gradient(rgb(147 163 186 / 0.04) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(147 163 186 / 0.04) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
 
 .tg-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--color-ink-600) transparent;
+}
+
+/* Tactile press feedback for interactive buttons and pills. */
+.tg-press {
+  transition:
+    transform 150ms var(--ease-out),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    opacity 150ms ease;
+}
+
+.tg-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tg-hover-lift {
+    transition:
+      transform 160ms var(--ease-out),
+      border-color 160ms ease,
+      background-color 160ms ease;
+  }
+
+  .tg-hover-lift:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
 }
 
 @keyframes tg-pulse-ring {
@@ -69,12 +97,99 @@ body {
 }
 
 .tg-verdict-in {
-  animation: tg-verdict-in 220ms ease-out;
+  animation: tg-verdict-in 200ms var(--ease-out);
+}
+
+@keyframes tg-state-flip {
+  from { opacity: 0.5; transform: scale(0.97); filter: blur(2px); }
+  to { opacity: 1; transform: scale(1); filter: blur(0); }
+}
+
+.tg-state-flip {
+  animation: tg-state-flip 200ms var(--ease-out);
+}
+
+.tg-drawer-backdrop {
+  opacity: 1;
+  transition: opacity 220ms var(--ease-out);
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.tg-drawer-panel {
+  transform: translateX(0);
+  transition: transform 300ms var(--ease-drawer);
+  @starting-style {
+    transform: translateX(100%);
+  }
+}
+
+.tg-popover {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.tg-tab-panel {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(4px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tg-live-dot,
-  .tg-verdict-in {
+  .tg-live-dot {
     animation: none;
   }
+
+  .tg-press:active:not(:disabled),
+  .tg-hover-lift:hover:not(:disabled) {
+    transform: none;
+  }
+
+  .tg-verdict-in,
+  .tg-state-flip {
+    animation: tg-fade-only 180ms ease;
+  }
+
+  .tg-drawer-panel {
+    transition: opacity 180ms ease;
+    @starting-style {
+      transform: none;
+      opacity: 0;
+    }
+  }
+
+  .tg-popover {
+    transition: opacity 140ms ease;
+    @starting-style {
+      transform: none;
+      opacity: 0;
+    }
+  }
+
+  .tg-tab-panel {
+    transition: opacity 180ms ease;
+    @starting-style {
+      transform: none;
+      opacity: 0;
+    }
+  }
+}
+
+@keyframes tg-fade-only {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }

@@ -23,17 +23,23 @@ interface PromptSpec {
 const PROMPT_SPECS: readonly PromptSpec[] = [
   {
     scenario: "clean_sec_lookup",
-    label: "Run clean SEC lookup via TrustGate",
-    hint: "Benign path: resolve the tool, execute it in the sandbox, verify the receipt.",
+    label: "Clean SEC lookup",
+    hint: "Find a safe server, run the call in a sandbox, verify the signed receipt.",
     variant: "safe",
   },
   {
     scenario: "evil_rug_pull",
-    label: "Trigger EvilMCP rug_pull and watch Agent explain block",
-    hint: "Adversarial path: the tool mutates mid-session and the firewall blocks it.",
+    label: "EvilMCP rug_pull + agent explanation",
+    hint: "The tool changes mid-session; watch the agent explain why it was blocked.",
     variant: "threat",
   },
 ];
+
+const FLOW_STEPS = [
+  { step: "1", name: "resolve_safe_tool", desc: "Wellknown + threat feeds" },
+  { step: "2", name: "execute_sandboxed_tool", desc: "OWASP checks + proxy" },
+  { step: "3", name: "verify_receipt", desc: "Ed25519 proof" },
+] as const;
 
 function argsPreview(args: Record<string, unknown>): string {
   const text = JSON.stringify(args);
@@ -53,21 +59,25 @@ function ModeBadge({ result }: { result: AgentRunResponse }) {
       </span>
     );
   }
-  return <Badge tone="muted">Offline replay, no live LLM call</Badge>;
+  return (
+    <span title="Offline replay: the trace ran against the real gateway, but no live LLM call was made">
+      <Badge tone="muted">offline replay</Badge>
+    </span>
+  );
 }
 
 function ToolCallRow({ call }: { call: AgentToolCall }) {
   return (
     <li className="rounded-md border border-ink-700 bg-ink-850 px-3 py-2">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="flex h-5 w-5 items-center justify-center rounded-full border border-ink-600 bg-ink-800 font-mono text-[10px] text-ink-200">
+        <span className="flex h-5 w-5 items-center justify-center rounded-full border border-ink-600 bg-ink-800 font-mono text-[10px] tabular-nums text-ink-200">
           {call.step}
         </span>
         <span className="font-mono text-xs font-semibold text-signal">{call.tool}</span>
         {call.decision ? (
           <Badge tone={DECISION_TONE[call.decision]}>{DECISION_LABEL[call.decision]}</Badge>
         ) : null}
-        <span className="ml-auto font-mono text-[10px] text-ink-400">{Math.round(call.duration_ms)} ms</span>
+        <span className="ml-auto font-mono text-[10px] tabular-nums text-ink-400">{Math.round(call.duration_ms)} ms</span>
       </div>
       <div className="mt-1.5 break-all font-mono text-[10px] leading-4 text-ink-400">{argsPreview(call.arguments)}</div>
       <p className="mt-1 text-[11px] leading-4 text-ink-200">{call.summary}</p>
@@ -128,30 +138,32 @@ export default function AgentChatCard({
 
   return (
     <Panel
-      index="06"
-      title="Live AI Agent Chat (Command Code)"
-      kicker="demo tool-calling agent"
+      id="agent-chat"
+      title="AI Agent Chat"
+      subtitle="A real LLM agent routes its tool calls through TrustGate and explains each verdict in plain English."
       className={className}
-      actions={result ? <ModeBadge result={result} /> : <Badge tone="muted">no run yet</Badge>}
+      actions={result ? <ModeBadge result={result} /> : <Badge tone="muted">ready</Badge>}
     >
-      <div className="flex flex-col gap-4">
-        <p className="text-xs leading-5 text-ink-400">
-          One click runs a real Command Code model through the TrustGate tools. Each tool call gets a firewall verdict
-          and the agent must explain the outcome. Offline runs replay the same script without a live model.
-        </p>
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-2">
           {PROMPT_SPECS.map((spec) => (
             <Button
               key={spec.scenario}
-              variant={spec.variant}
+              variant="ghost"
               busy={running === spec.scenario}
               disabled={running !== null && running !== spec.scenario}
               onClick={() => void run(spec.scenario)}
               title={spec.hint}
-              className="justify-start text-left"
+              className="w-full flex-col items-start gap-0.5 rounded-xl border-ink-700/70 bg-ink-850/60 px-4 py-3 text-left hover:bg-ink-800"
             >
-              {spec.label}
+              <span className="flex items-center gap-2 text-[13px] font-medium text-ink-100">
+                <span
+                  aria-hidden
+                  className={`h-1.5 w-1.5 rounded-full ${spec.variant === "safe" ? "bg-safe" : "bg-threat/80"}`}
+                />
+                {spec.label}
+              </span>
+              <span className="pl-3.5 text-[12px] font-normal text-ink-400">{spec.hint}</span>
             </Button>
           ))}
         </div>
@@ -160,17 +172,28 @@ export default function AgentChatCard({
 
         <section aria-label="Live AI agent conversation" aria-live="polite" className="flex flex-col gap-3">
           {result === null && running === null ? (
-            <p className="py-2 text-xs text-ink-400">No run yet. Pick a prompt above; the transcript appears here.</p>
+            <div className="rounded-xl border border-dashed border-ink-700 p-4">
+              <div className="mb-3 text-[13px] text-ink-300">The agent's three steps</div>
+              <ol className="space-y-1.5">
+                {FLOW_STEPS.map((item) => (
+                  <li key={item.step} className="flex items-center gap-3 text-[12px]">
+                    <span className="font-mono text-[10px] text-signal">0{item.step}</span>
+                    <span className="font-mono text-ink-100">{item.name}</span>
+                    <span className="ml-auto text-ink-400">{item.desc}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
           ) : null}
           {result === null && running !== null ? (
-            <div className="flex items-center gap-2 py-4 text-xs text-ink-400">
+            <div className="flex items-center gap-2 py-4 text-xs text-ink-300">
               <Spinner /> Agent is calling TrustGate tools...
             </div>
           ) : null}
           {result !== null ? (
-            <>
+            <div className="tg-verdict-in flex flex-col gap-3">
               <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-lg border border-signal/40 bg-signal/10 px-3 py-2">
+                <div className="max-w-[90%] rounded-lg border border-signal/40 bg-signal/10 px-3 py-2">
                   <span className="block text-[10px] uppercase tracking-[0.16em] text-ink-400">user</span>
                   <p className="mt-0.5 text-xs leading-5 text-ink-100">{result.prompt}</p>
                 </div>
@@ -200,10 +223,10 @@ export default function AgentChatCard({
 
               <footer className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-ink-700 pt-2 text-[10px] text-ink-400">
                 <span>
-                  steps <span className="font-mono text-ink-100">{result.steps_used}/4</span>
+                  steps <span className="font-mono tabular-nums text-ink-100">{result.steps_used}/4</span>
                 </span>
                 <span>
-                  elapsed <span className="font-mono text-ink-100">{Math.round(result.elapsed_ms)} ms</span>
+                  elapsed <span className="font-mono tabular-nums text-ink-100">{Math.round(result.elapsed_ms)} ms</span>
                 </span>
                 <span>
                   stopped: <span className="font-mono text-ink-100">{result.stopped_reason}</span>
@@ -212,7 +235,7 @@ export default function AgentChatCard({
                   scenario <span className="font-mono text-ink-100">{result.scenario}</span>
                 </span>
               </footer>
-            </>
+            </div>
           ) : null}
         </section>
       </div>

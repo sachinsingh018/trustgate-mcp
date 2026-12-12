@@ -444,7 +444,7 @@ export function storeAdminToken(token: string): void {
 
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 401) return "Admin token rejected (401). Set it in the telemetry strip.";
+    if (err.status === 401) return "Admin token rejected (401). Re-enter it under Admin Auth in the header.";
     return err.message;
   }
   return err instanceof Error ? err.message : String(err);

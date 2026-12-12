@@ -1,44 +1,195 @@
-import { useCallback, useState } from "react";
-import { initialAdminToken, storeAdminToken } from "./api";
+import { useCallback, useRef, useState, type KeyboardEvent } from "react";
+import { api } from "./api";
+import { AuthProvider, useAuth } from "./auth";
 import HeroStrip from "./components/HeroStrip";
 import AttackPlayground from "./components/AttackPlayground";
-import SmartRouter from "./components/SmartRouter";
-import RedBlueChart from "./components/RedBlueChart";
 import AgentChatCard from "./components/AgentChatCard";
 import QueueLedger from "./components/QueueLedger";
+import SmartRouter from "./components/SmartRouter";
+import RedBlueChart from "./components/RedBlueChart";
 import McpScanPanel from "./components/McpScanPanel";
+import { useDebouncedCallback, usePoll } from "./components/ui";
+
+export type WorkspaceTab = "demo" | "scan" | "oversight" | "research";
+
+interface TabDef {
+  id: WorkspaceTab;
+  label: string;
+  helper: string;
+}
+
+const TABS: readonly TabDef[] = [
+  {
+    id: "demo",
+    label: "Live Demo",
+    helper: "Send a tool call through TrustGate and watch it allow, block, or pause a malicious MCP server.",
+  },
+  {
+    id: "scan",
+    label: "Scan Your mcp.json",
+    helper: "Paste your agent's MCP config and get an A to F trust grade for every server.",
+  },
+  {
+    id: "oversight",
+    label: "Human Oversight & Audit",
+    helper: "Humans approve or reject held calls; every decision lands in a tamper-evident ledger.",
+  },
+  {
+    id: "research",
+    label: "Research & Proof",
+    helper: "How TrustGate ranks safe servers, and the red-team evals proving zero attacks slip through.",
+  },
+];
+
+/** Background badge polling is slow on purpose; tab panels poll their own data only while visible. */
+const PENDING_POLL_MS = 25000;
+/** Bursts of ledger changes (for example a 6-attack sweep) collapse into one refresh. */
+const LEDGER_DEBOUNCE_MS = 800;
+
+function tabFromHash(): WorkspaceTab {
+  const hash = window.location.hash.slice(1);
+  return TABS.some((t) => t.id === hash) ? (hash as WorkspaceTab) : "demo";
+}
 
 export default function App() {
-  const [token, setToken] = useState<string>(() => initialAdminToken());
-  // Bumped after any call that appends to the audit ledger or queue so panel 5 refetches at once.
-  const [ledgerTick, setLedgerTick] = useState(0);
+  return (
+    <AuthProvider>
+      <Shell />
+    </AuthProvider>
+  );
+}
 
-  const onTokenChange = useCallback((next: string) => {
-    setToken(next);
-    storeAdminToken(next);
+function Shell() {
+  const { token } = useAuth();
+  const [ledgerTick, setLedgerTick] = useState(0);
+  const [activeTab, setActiveTabState] = useState<WorkspaceTab>(tabFromHash);
+  // Keep the tab in the URL hash so links and reloads land on the same section.
+  const setActiveTab = useCallback((tab: WorkspaceTab) => {
+    setActiveTabState(tab);
+    window.history.replaceState(null, "", tab === "demo" ? window.location.pathname : `#${tab}`);
   }, []);
-  const onLedgerChange = useCallback(() => setLedgerTick((n) => n + 1), []);
+  const tabRefs = useRef<Partial<Record<WorkspaceTab, HTMLButtonElement | null>>>({});
+
+  const onLedgerChange = useDebouncedCallback(
+    useCallback(() => setLedgerTick((n) => n + 1), []),
+    LEDGER_DEBOUNCE_MS,
+  );
+  const onOpenQueue = useCallback(() => {
+    setActiveTab("oversight");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [setActiveTab]);
+
+  // One shared pending-queue poll feeds both the tab badge and the oversight panel.
+  const pending = usePoll((s) => api.listQueue("pending", s), PENDING_POLL_MS, [ledgerTick]);
+  const pendingCount = pending.data?.cases.length ?? null;
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let next: number | null = null;
+    if (event.key === "ArrowRight") next = (idx + 1) % TABS.length;
+    else if (event.key === "ArrowLeft") next = (idx - 1 + TABS.length) % TABS.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = TABS.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    const target = TABS[next];
+    setActiveTab(target.id);
+    tabRefs.current[target.id]?.focus();
+  };
+
+  const active = TABS.find((t) => t.id === activeTab) ?? TABS[0];
 
   return (
-    <div className="tg-grid min-h-screen">
-      <div className="mx-auto flex max-w-[1600px] flex-col gap-4 px-4 py-4 lg:px-6">
-        <HeroStrip token={token} onTokenChange={onTokenChange} />
-        <main className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-          <AttackPlayground token={token} onLedgerChange={onLedgerChange} className="xl:col-span-7" />
-          <QueueLedger
-            token={token}
-            ledgerTick={ledgerTick}
-            onLedgerChange={onLedgerChange}
-            className="xl:col-span-5"
-          />
-          <SmartRouter className="xl:col-span-7" />
-          <RedBlueChart token={token} onLedgerChange={onLedgerChange} className="xl:col-span-5" />
-          <AgentChatCard onLedgerChange={onLedgerChange} className="xl:col-span-12" />
-          <McpScanPanel className="xl:col-span-12" />
+    <div className="min-h-screen">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:border focus:border-signal focus:bg-ink-900 focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-signal"
+      >
+        Skip to main content
+      </a>
+
+      <div className="mx-auto flex max-w-[1440px] flex-col gap-5 px-5 py-5 lg:px-8">
+        <HeroStrip />
+
+        <div className="flex flex-col gap-3">
+          <div
+            role="tablist"
+            aria-label="TrustGate sections"
+            className="flex gap-1 overflow-x-auto border-b border-ink-700/70"
+          >
+            {TABS.map((tab, idx) => {
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
+                  }}
+                  id={`tab-${tab.id}`}
+                  role="tab"
+                  type="button"
+                  aria-selected={selected}
+                  aria-controls={`tabpanel-${tab.id}`}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setActiveTab(tab.id)}
+                  onKeyDown={(e) => onTabKeyDown(e, idx)}
+                  className={`-mb-px flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-signal ${
+                    selected
+                      ? "border-signal text-ink-100"
+                      : "border-transparent text-ink-400 hover:text-ink-100"
+                  }`}
+                >
+                  {tab.label}
+                  {tab.id === "oversight" && pendingCount !== null && pendingCount > 0 ? (
+                    <span
+                      className="rounded-full bg-pause/15 px-2 py-0.5 font-mono text-[11px] text-pause"
+                      aria-label={`${pendingCount} awaiting review`}
+                    >
+                      {pendingCount}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[13px] text-ink-400">{active.helper}</p>
+        </div>
+
+        <main id="main-content">
+          <div
+            key={activeTab}
+            id={`tabpanel-${activeTab}`}
+            role="tabpanel"
+            aria-labelledby={`tab-${activeTab}`}
+            className="tg-tab-panel"
+          >
+          {activeTab === "demo" ? (
+            <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+              <AttackPlayground
+                token={token}
+                onLedgerChange={onLedgerChange}
+                onOpenQueue={onOpenQueue}
+                className="xl:col-span-7"
+              />
+              <AgentChatCard onLedgerChange={onLedgerChange} className="xl:col-span-5" />
+            </div>
+          ) : null}
+          {activeTab === "scan" ? <McpScanPanel /> : null}
+          {activeTab === "oversight" ? (
+            <QueueLedger
+              token={token}
+              ledgerTick={ledgerTick}
+              onLedgerChange={onLedgerChange}
+              pendingCount={pendingCount}
+            />
+          ) : null}
+          {activeTab === "research" ? (
+            <div className="flex flex-col gap-5">
+              <SmartRouter />
+              <RedBlueChart token={token} onLedgerChange={onLedgerChange} />
+            </div>
+          ) : null}
+          </div>
         </main>
-        <footer className="pb-2 text-center font-mono text-[10px] text-ink-400">
-          TrustGate MCP · zero-trust firewall · fail closed · every verdict signed and hash-chained
-        </footer>
       </div>
     </div>
   );
