@@ -704,7 +704,7 @@ def test_boxlite_create_retries_once_after_short_rate_limit(monkeypatch: pytest.
         return reply
 
     monkeypatch.setattr(runner, "_call", fake_call)
-    assert runner._create(None, None).endswith("/box1")
+    assert runner._create(None, SandboxSpec(module="sandbox.replay")).endswith("/box1")
     assert slept == [7.0]
 
 
@@ -723,4 +723,4 @@ def test_boxlite_rate_limit_still_fails_closed(monkeypatch: pytest.MonkeyPatch, 
 
     monkeypatch.setattr(runner, "_call", fake_call)
     with pytest.raises(httpx.HTTPStatusError):
-        runner._create(None, None)
+        runner._create(None, SandboxSpec(module="sandbox.replay"))

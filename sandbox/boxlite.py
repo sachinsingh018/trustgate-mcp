@@ -6,8 +6,10 @@ Lifecycle per run, all through the DNS-pinned egress proxy with
 1. Routing slot: `BOXLITE_PATH_PREFIX`, else `GET /v1/me` -> `path_prefix`
    (empty means the deployment uses no slot).
 2. `POST /v1/{prefix}/boxes` with image, `cpus`, `memory_mib`, and outbound
-   networking disabled. No `secrets` are ever attached to the box: credentials
-   stay with the host egress proxy.
+   networking disabled. The one exception is opt-in: a runner built with
+   `allow_net` hosts and a spec with `network=True` get outbound access to
+   exactly those hosts (BoxLite sinkholes every other name). No `secrets` are
+   ever attached to the box: credentials stay with the host egress proxy.
 3. `POST /v1/{prefix}/boxes/{box_id}/exec` with `sync: true`.
 4. `DELETE /v1/{prefix}/boxes/{box_id}?force=true`, always, in `finally`.
 
@@ -54,6 +56,20 @@ SYNC_EXEC_MAX_TIMEOUT_SECONDS = 300.0
 SYNC_EXEC_MIN_OUTPUT_BYTES = 1024
 SYNC_EXEC_MAX_OUTPUT_BYTES = 10_485_760
 _PREFIX = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+_HOSTNAME = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$")
+MAX_ALLOW_NET_HOSTS = 8
+
+
+def _allow_net(hosts: tuple[str, ...]) -> tuple[str, ...]:
+    """Validate an egress allowlist: plain DNS names only, no IPs, wildcards or ports."""
+
+    if len(hosts) > MAX_ALLOW_NET_HOSTS:
+        raise ValueError("boxlite allow_net has too many hosts")
+    cleaned = tuple(host.strip().lower() for host in hosts)
+    for host in cleaned:
+        if not _HOSTNAME.fullmatch(host):
+            raise ValueError("boxlite allow_net entries must be DNS host names")
+    return cleaned
 
 
 def _prefix(value: Any) -> str:
@@ -90,6 +106,7 @@ class BoxLiteRunner(_RemoteRunner):
         timeout: float = 30.0,
         ttl_seconds: int = 60,
         image: str = DEFAULT_VM_IMAGE,
+        allow_net: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
             name,
@@ -106,14 +123,19 @@ class BoxLiteRunner(_RemoteRunner):
         raw_prefix = path_prefix if path_prefix is not None else os.environ.get("BOXLITE_PATH_PREFIX")
         self.path_prefix: str | None = None if raw_prefix is None or not raw_prefix.strip() else raw_prefix
         self.image = image
+        self.allow_net = _allow_net(allow_net)
 
     def create_body(self, spec: SandboxSpec) -> dict[str, Any]:
+        # Outbound stays off unless the runner names hosts AND the spec asks for network.
+        outbound: dict[str, Any] = {"mode": "disabled"}
+        if spec.network and self.allow_net:
+            outbound = {"mode": "enabled", "allow_net": list(self.allow_net)}
         return {
             "image": self.image,
             "cpus": VM_CPUS,
             "memory_mib": VM_MEMORY_MIB,
             "network": {
-                "outbound": {"mode": "disabled"},
+                "outbound": outbound,
                 "inbound": {"mode": "disabled"},
             },
         }

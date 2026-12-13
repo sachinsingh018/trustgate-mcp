@@ -39,10 +39,12 @@ RUNTIME_MODULES: dict[str, tuple[str, ...]] = {
         "evil_mcp/workspace.py",
     ),
     "sandbox.replay": ("sandbox/replay.py",),
+    "sandbox.mcp_probe": ("sandbox/mcp_probe.py",),
 }
 # Host `sandbox/__init__.py` pulls in httpx and the runners; the VM gets a marker.
 _SYNTHETIC_FILES: dict[str, dict[str, bytes]] = {
     "sandbox.replay": {"sandbox/__init__.py": b'"""Remote runtime: replay only."""\n'},
+    "sandbox.mcp_probe": {"sandbox/__init__.py": b'"""Remote runtime: MCP listing probe only."""\n'},
 }
 # Datasets `sandbox.replay` may read; only the requested case is shipped.
 ALLOWED_DATASETS = frozenset({"evals/golden_cases.json"})

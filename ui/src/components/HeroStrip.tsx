@@ -9,7 +9,7 @@ import DirectionLogDrawer from "./DirectionLogDrawer";
 
 type HealthProps = { health: PollState<HealthResponse> };
 // Keep in step with the README "Results" section; both come from one `pytest -q` run.
-const PYTEST_PASSING = 1101;
+const PYTEST_PASSING = 1120;
 // Wellknown live MCP record count at our Dec 12 read-only scan (README "Real-world Wellknown scan").
 const WELLKNOWN_LIVE_MCP_RECORDS = 40244;
 const PILL =

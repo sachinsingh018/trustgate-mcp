@@ -125,6 +125,7 @@ Removed from this list because rivals also have them: signed receipts and in-bro
 
 ### Where rivals beat us (verified)
 - **Keyless try-it in under a minute:** Basanos, Sealbound, RedactGate and Probation each have one judge-facing button that proves the claim.
+- **Real-world study (closed Dec 13, 00:48 UTC):** Probation ran 435 servers in Sandcovery; we now listed 386 real servers from BoxLite microVMs and read 7,920 full tool descriptions (72.6% longer than the index's 160 character cap; 14 flags, all false positives). See `evals/mcp_probe/RESULTS.md`. Their count is higher; ours reads the full text and runs it through the firewall.
 - **Wellknown reliability:** our record is `recently_observed` at 4 of 8 checks (50%), "4 recent checks failed", last ok 17:27Z. Probation 17/17, ChemStack 20/20, Sealbound 14/14 are live. `robots.txt` now allows crawlers, yet checks still fail; cause not established. Our record declares only `http` and `openapi`; `/.well-known/agent-card.json` and `/mcp` return 404.
 - **Presentation and business:** TenderOS and Sealbound ship decks with revenue models and competitor tables; we ship nothing yet.
 - **README overclaims a judge would have caught (fixed in `6979d99`, live after redeploy):** "anchored in Sigstore Rekor" while live receipts show `rekor_verified: false` (README, SPEC and the server card now say the anchor is not yet live); a stale test count; no LICENSE file (MIT added); README led with Sandcovery while `/health` shows `boxlite` (now explained); clean calls paused by `RULE_LLM_CHECKER_UNAVAILABLE` (README now says this is fail-closed by design; the UI still has no label).
@@ -135,7 +136,7 @@ Removed from this list because rivals also have them: signed receipts and in-bro
 
 | Criterion | Evidence we have | Gaps | Rough score if submitted today |
 |---|---|---|---|
-| Application of technology | Live URL, public repo, 1,101 passing tests, 120-case eval, real stdio client test, live BoxLite and Sandcovery, signed receipts accepted by Wellknown, ML gate with ablation | no demo video yet; Wellknown key not attached; check the hero strip test count against the README (1,101) | 4 to 5 once the video exists; 1 to 2 without it |
+| Application of technology | Live URL, public repo, 1,120 passing tests, 120-case eval, real stdio client test, live BoxLite and Sandcovery, signed receipts accepted by Wellknown, ML gate with ablation | no demo video yet; Wellknown key not attached; check the hero strip test count against the README (1,120) | 4 to 5 once the video exists; 1 to 2 without it |
 | Presentation | none produced yet | **video, PDF deck, cover image, form text all missing**; no market analysis, revenue model, roadmap or competitive analysis anywhere in the repo | **at risk, the largest gap** |
 | Business value | a real, quantified problem (Wellknown: 0.41% verified owners); a clear buyer story is possible | no stated customer, market size, pricing or revenue path; no adoption plan beyond `mcp.json` | 2 to 3 until written |
 | Originality | taint tracking, dual sandbox, honest eval, teach-once policy | crowded lane; differences not yet stated anywhere a judge will see them | 3 to 4 if the differences are shown, 2 to 3 if not |
